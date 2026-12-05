@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "mcpServers": {
+    "file_archiver": {
+      "transport": "stdio",
+      "enabled": true,
+      "description": "按分类和日期把附件归档到本地目录并生成摘要 Markdown",
+      "command": "${PYTHON}",
+      "args": ["-m", "mcp_servers.file_archiver"],
+      "cwd": "${APP_ROOT}",
+      "env": { "MAILAGENT_DATA_DIR": "${DATA_DIR}" },
+      "auto_approve": ["list_archive"],
+      "timeout_seconds": 60
+    },
+    "calendar_ics": {
+      "transport": "stdio",
+      "enabled": true,
+      "description": "根据 DDL 生成 .ics 日程文件",
+      "command": "${PYTHON}",
+      "args": ["-m", "mcp_servers.calendar_ics"],
+      "cwd": "${APP_ROOT}",
+      "env": { "MAILAGENT_DATA_DIR": "${DATA_DIR}" },
+      "auto_approve": ["list_events"],
+      "timeout_seconds": 30
+    },
+    "mail_tools": {
+      "transport": "stdio",
+      "enabled": true,
+      "description": "跨邮箱检索、多封邮件总结、生成回复草稿（只读）",
+      "command": "${PYTHON}",
+      "args": ["-m", "mcp_servers.mail_tools"],
+      "cwd": "${APP_ROOT}",
+      "env": { "MAILAGENT_DATA_DIR": "${DATA_DIR}" },
+      "auto_approve": ["search_emails", "get_email", "summarize_emails", "draft_reply"],
+      "timeout_seconds": 30
+    },
+    "example_http": {
+      "transport": "http",
+      "enabled": false,
+      "description": "Streamable HTTP 传输示例（默认关闭）",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": { "Authorization": "Bearer ${env:EXAMPLE_MCP_TOKEN}" },
+      "auto_approve": [],
+      "timeout_seconds": 60
+    },
+    "example_sse": {
+      "transport": "sse",
+      "enabled": false,
+      "description": "HTTP + SSE 传输示例（默认关闭）",
+      "url": "http://127.0.0.1:8766/sse",
+      "headers": {},
+      "auto_approve": [],
+      "timeout_seconds": 60
+    }
+  }
+}
