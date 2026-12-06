@@ -41,6 +41,8 @@ interface DataState {
   accounts: Account[];
   stats: CategoryStats | null;
   llm: LLMSettings | null;
+  /** 最近一次「检测工具调用」的结果，只保存在内存里；key = `${base_url}|${model}` */
+  toolCheck: { key: string; supported: boolean } | null;
   automation: Automation;
   filter: Filter;
   emails: EmailSummary[];
@@ -126,6 +128,7 @@ export const useData = create<DataState>((set, get) => ({
   accounts: [],
   stats: null,
   llm: null,
+  toolCheck: null,
   automation: { rulesEnabled: 0, rulesTotal: 0, mcpConnected: 0, mcpTotal: 0 },
   filter: EMPTY_FILTER,
   emails: [],

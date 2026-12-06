@@ -80,6 +80,49 @@ export function buildBlocks(events: readonly AgentEvent[]): Block[] {
   return blocks;
 }
 
+export type ToolBlock = Extract<Block, { kind: "tool" }>;
+export type StepBlock = Extract<Block, { kind: "thinking" }> | ToolBlock;
+export type DisplayBlock = Exclude<Block, { kind: "thinking" }> | { kind: "steps"; items: StepBlock[] };
+
+/**
+ * 展示用：把连续的「思考 + 工具调用」收成一组（默认折叠成一条摘要），
+ * 文字回复、审批卡片（需审批的工具调用）和错误会把它们隔开，视觉重心留给最终回答与审批。
+ */
+export function groupSteps(blocks: readonly Block[]): DisplayBlock[] {
+  const out: DisplayBlock[] = [];
+  for (const block of blocks) {
+    const isStep = block.kind === "thinking" || (block.kind === "tool" && !block.approval);
+    if (!isStep) {
+      out.push(block as DisplayBlock);
+      continue;
+    }
+    const last = out[out.length - 1];
+    if (last?.kind === "steps") last.items.push(block as StepBlock);
+    else out.push({ kind: "steps", items: [block as StepBlock] });
+  }
+  return out;
+}
+
+export interface StepsSummary {
+  /** 工具调用次数 */
+  tools: number;
+  failed: number;
+  /** 还没有结果的调用（执行中） */
+  running: ToolBlock | null;
+  /** 去重后的工具名，按首次出现排序 */
+  names: string[];
+}
+
+export function summarizeSteps(items: readonly StepBlock[]): StepsSummary {
+  const calls = items.filter((item): item is ToolBlock => item.kind === "tool");
+  return {
+    tools: calls.length,
+    failed: calls.filter((c) => c.result && !c.result.ok).length,
+    running: calls.find((c) => !c.result) ?? null,
+    names: [...new Set(calls.map((c) => c.tool))],
+  };
+}
+
 export function finishReasonOf(events: readonly AgentEvent[]): FinishReason | null {
   for (let i = events.length - 1; i >= 0; i--) {
     const event = events[i];

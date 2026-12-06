@@ -1,6 +1,6 @@
 # MailAgent Hub — 产品与技术规格（SPEC）
 
-> 契约版本 `1.2.0`（变更记录见 §14）
+> 契约版本 `1.4.0`（变更记录见 §14）
 >
 > | 真源 | 管什么 |
 > |---|---|
@@ -420,6 +420,8 @@ Wave 2 在 `backend/main.py` 中执行 `set_post_ingest_hook(classify_emails)`�
 
 ## 14. 变更记录
 
+- `1.4.0`（第 4 轮后小改动）：新增 `POST /api/settings/llm/test`（api.md #47，`LLMTestRequest` / `LLMTestResult`），LLM 设置弹窗据此提供「检测工具调用」；起因是个别中转端点忽略 `tools`，Agent 会谎称“没有工具”。其余接口、错误码与数据库表结构未变。
+- `1.3.0`（第 4 轮后小改动）：新增 `POST /api/settings/llm/models`（api.md #46，`LLMModelsRequest` / `LLMModel` / `LLMModelList`），LLM 设置弹窗据此提供「获取模型」。其余接口、错误码与数据库表结构未变。
 - `1.2.0`（第 3 轮开发）：新增草稿与发信 HTTP 接口（api.md §11，#41–#45）与错误码 `DRAFT_NOT_FOUND` `DRAFT_ALREADY_SENT` `MAIL_SEND_FAILED`；内置 Agent 增加需审批的 `mail_actions.save_draft` / `send_reply`（§7、§13，放宽了 1.1.0 的“Agent 不提供发信能力”）；`mail_actions` 为 MCP 配置保留名；分类增加本地降噪前置过滤（§5.1）；明确 `settings.json` 与 `logs\` 目录（§3.3）；`POST /api/classify` 增加 `ACCOUNT_NOT_FOUND`；测试文件为 `tests/test_agent_engine.py`。数据库表结构未变。
 - `1.1.0`（第 2 轮开发）：增加 SMTP 回复发送与本地草稿（§13）；`file_archiver` 改为按分类平铺、日期作文件名前缀；`create_event` 增加 `location`、`url`；演示重置改为清空后重新导入；测试文件改放 `tests/` 根目录。HTTP 接口与数据库表结构未变。
 - `1.0.0`：Phase 0 初版。

@@ -172,6 +172,37 @@ def bind_loopback(port: int = 0) -> socket.socket:
     return sock
 
 
+PORT_FILE = "desktop_port.txt"
+
+
+def open_backend(port: int = 0, remember: bool = False) -> "BackendServer":
+    """创建后端。remember=True 时优先复用上次的端口：窗口里页面的 localStorage 按“协议+主机+端口”隔离，
+    端口每次都变的话，用户保存的分栏宽度等偏好下次启动就丢了。上次的端口被占用时才换一个新的。"""
+    if port or not remember:
+        return BackendServer(port)
+    from backend.db import data_dir
+
+    path = data_dir() / PORT_FILE
+    try:
+        saved = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        saved = 0
+    server: Optional[BackendServer] = None
+    if 1024 <= saved <= 65535:
+        try:
+            server = BackendServer(saved)
+        except OSError:
+            logger.info("上次的端口 %s 已被占用，改用新端口", saved)
+    if server is None:
+        server = BackendServer(0)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(server.port), encoding="utf-8")
+    except OSError:
+        pass  # 记不住端口只影响偏好能否跨启动保留
+    return server
+
+
 class BackendServer:
     def __init__(self, port: int = 0) -> None:
         self.sock = bind_loopback(port)
@@ -363,7 +394,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     server: Optional[BackendServer] = None
     try:
         ensure_frontend()
-        server = BackendServer(args.port)
+        server = open_backend(args.port, remember=not args.no_window)
         atexit.register(server.stop)
         server.start()
         if args.no_window:

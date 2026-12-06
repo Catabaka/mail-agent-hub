@@ -1,8 +1,12 @@
 import { useEffect } from "react";
+import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
+import { cx } from "./lib/cx";
 import { useChat } from "./store/chat";
 import { useData } from "./store/data";
+import { useColumns, useLayout } from "./store/layout";
 import { useUi } from "./store/ui";
+import { Resizer } from "./components/Resizer";
 import { AccountDialog } from "./dialogs/AccountDialog";
 import { LlmDialog } from "./dialogs/LlmDialog";
 import { McpDialog } from "./dialogs/McpDialog";
@@ -68,6 +72,47 @@ function ProgressBar() {
   );
 }
 
+/** 一栏的外壳：外层负责宽度与折叠动画，内层保持展开时的宽度，这样折叠过程中内容不会被反复重排。 */
+function Pane({ name, shown, full, collapsed, dragging, children }: { name: string; shown: number; full: number; collapsed: boolean; dragging: boolean; children: ReactNode }) {
+  return (
+    <div
+      data-pane={name}
+      style={{ width: shown }}
+      className={cx("relative min-h-0 shrink-0 overflow-hidden", !dragging && "transition-[width] duration-150 ease-out")}
+      aria-hidden={collapsed || undefined}
+      inert={collapsed || undefined}
+    >
+      <div style={{ width: full }} className="h-full [&>*]:h-full">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Columns() {
+  const { widths, shown, collapsed } = useColumns();
+  const dragging = useLayout((s) => s.dragging);
+  return (
+    <main className="flex min-h-0 flex-1">
+      <Pane name="left" shown={shown.left} full={widths.left} collapsed={collapsed.left} dragging={dragging}>
+        <Sidebar />
+      </Pane>
+      {!collapsed.left && <Resizer column="left" grow="left" label="调整左栏宽度" />}
+      <Pane name="list" shown={shown.list} full={widths.list} collapsed={false} dragging={dragging}>
+        <EmailList />
+      </Pane>
+      <Resizer column="list" grow="left" label="调整邮件列表宽度" />
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <EmailDetail />
+      </div>
+      {!collapsed.right && <Resizer column="right" grow="right" label="调整 Agent 栏宽度" />}
+      <Pane name="right" shown={shown.right} full={widths.right} collapsed={collapsed.right} dragging={dragging}>
+        <RightPanel />
+      </Pane>
+    </main>
+  );
+}
+
 export function App() {
   useBootstrap();
   const online = useData((s) => s.online);
@@ -82,14 +127,7 @@ export function App() {
           连接不到本地后端服务，界面数据可能已过期。请确认 MailAgent Hub 仍在运行；恢复后会自动重连。
         </div>
       )}
-      <main className="grid min-h-0 flex-1 grid-cols-[clamp(200px,15vw,232px)_minmax(0,1fr)_clamp(320px,26vw,400px)]">
-        <Sidebar />
-        <div className="flex min-h-0 min-w-0">
-          <EmailList />
-          <EmailDetail />
-        </div>
-        <RightPanel />
-      </main>
+      <Columns />
       <ActiveDialog />
       <ConfirmHost />
       <ToastHost />

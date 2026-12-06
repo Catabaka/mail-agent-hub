@@ -200,6 +200,35 @@ def test_bind_loopback_picks_free_loopback_ports():
         b.close()
 
 
+def test_window_mode_reuses_the_last_port_so_saved_layout_survives(data_root):
+    """页面的 localStorage 按端口隔离：窗口模式要尽量复用上次的端口，被占用才换。"""
+    from desktop.app import PORT_FILE, open_backend
+
+    first = open_backend(0, remember=True)
+    port = first.port
+    assert (data_root / PORT_FILE).read_text(encoding="utf-8") == str(port)
+    first.sock.close()
+    second = open_backend(0, remember=True)
+    try:
+        assert second.port == port
+        third = open_backend(0, remember=True)  # 上次的端口正被 second 占着
+        try:
+            assert third.port != port and (data_root / PORT_FILE).read_text(encoding="utf-8") == str(third.port)
+        finally:
+            third.sock.close()
+    finally:
+        second.sock.close()
+    # 不记忆的模式（--no-window 与测试）永远用新端口，也不写文件
+    (data_root / PORT_FILE).unlink()
+    plain = open_backend(0, remember=False)
+    plain.sock.close()
+    assert not (data_root / PORT_FILE).exists()
+    (data_root / PORT_FILE).write_text("not-a-port", encoding="utf-8")
+    fallback = open_backend(0, remember=True)
+    fallback.sock.close()
+    assert fallback.port > 0
+
+
 def test_open_external_only_allows_safe_schemes(monkeypatch):
     import desktop.app as desktop
 

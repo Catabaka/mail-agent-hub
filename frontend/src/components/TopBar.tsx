@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Mail, RotateCcw, Search, X } from "lucide-react";
+import { AlertTriangle, Mail, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, RotateCcw, Search, X } from "lucide-react";
+import { cx } from "../lib/cx";
 import { useData } from "../store/data";
+import { useColumns, useLayout } from "../store/layout";
 import { useUi } from "../store/ui";
-import { Badge, Spinner } from "./ui";
+import { Badge, IconButton, Spinner } from "./ui";
 
 export function TopBar() {
   const workspace = useData((s) => s.health?.workspace);
@@ -12,6 +14,11 @@ export function TopBar() {
   const setFilter = useData((s) => s.setFilter);
   const resetDemo = useData((s) => s.resetDemo);
   const resetting = useUi((s) => s.busy["reset"] === true);
+  const pendingCount = useData((s) => s.pendingCount);
+  const { leftBar, collapsed } = useColumns();
+  const { left: leftCollapsed, right: rightCollapsed } = collapsed;
+  const dragging = useLayout((s) => s.dragging);
+  const toggle = useLayout((s) => s.toggle);
   const ask = useUi((s) => s.ask);
   const openDialog = useUi((s) => s.openDialog);
 
@@ -63,11 +70,21 @@ export function TopBar() {
 
   return (
     <header className="flex h-12 shrink-0 items-center border-b border-line bg-surface">
-      <div className="flex h-full w-[clamp(200px,15vw,232px)] shrink-0 items-center gap-2.5 border-r border-line px-4">
-        <span className="flex size-6 items-center justify-center rounded-md bg-accent text-white">
-          <Mail className="size-3.5" />
-        </span>
-        <span className="text-[14px] font-semibold tracking-tight text-ink">MailAgent Hub</span>
+      <div
+        style={{ width: leftBar }}
+        className={cx("flex h-full shrink-0 items-center overflow-hidden border-r border-line", !dragging && "transition-[width] duration-150 ease-out", leftCollapsed ? "justify-center" : "gap-2.5 pl-4 pr-2")}
+      >
+        {!leftCollapsed && (
+          <>
+            <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-white">
+              <Mail className="size-3.5" />
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-tight text-ink">MailAgent Hub</span>
+          </>
+        )}
+        <IconButton label={leftCollapsed ? "展开左栏（邮箱与分类）" : "折叠左栏"} aria-expanded={!leftCollapsed} onClick={() => toggle("left")}>
+          {leftCollapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+        </IconButton>
       </div>
 
       <div className="flex min-w-0 flex-1 items-center gap-3 px-4">
@@ -132,6 +149,16 @@ export function TopBar() {
           {resetting ? <Spinner /> : <RotateCcw className="size-3.5" />}
           {resetting ? "重置中…" : "演示模式一键重置"}
         </button>
+        <span className="relative">
+          <IconButton label={rightCollapsed ? "展开 Agent 栏" : "折叠 Agent 栏"} aria-expanded={!rightCollapsed} onClick={() => toggle("right")}>
+            {rightCollapsed ? <PanelRightOpen className="size-4" /> : <PanelRightClose className="size-4" />}
+          </IconButton>
+          {rightCollapsed && pendingCount > 0 && (
+            <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-warn px-1 text-center text-[10px] font-semibold leading-4 text-white tabular" title={`${pendingCount} 个待审批动作`}>
+              {pendingCount}
+            </span>
+          )}
+        </span>
       </div>
     </header>
   );

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Plus, Square, Trash2, Wrench, X } from "lucide-react";
-import { buildBlocks, finishReasonOf } from "../lib/chatBlocks";
-import type { Block } from "../lib/chatBlocks";
+import { AlertTriangle, ArrowUp, Bot, Brain, Check, ChevronDown, ChevronRight, Plus, Square, Trash2, Wrench, X } from "lucide-react";
+import { buildBlocks, finishReasonOf, groupSteps, summarizeSteps } from "../lib/chatBlocks";
+import type { StepBlock, ToolBlock as ToolBlockData } from "../lib/chatBlocks";
 import { cx } from "../lib/cx";
 import { formatListTime } from "../lib/format";
 import { Markdown } from "../lib/markdown";
@@ -40,7 +40,7 @@ function ThinkingBlock({ text, live }: { text: string; live: boolean }) {
   );
 }
 
-function ToolBlock({ block, live }: { block: Extract<Block, { kind: "tool" }>; live: boolean }) {
+function ToolBlock({ block, live }: { block: ToolBlockData; live: boolean }) {
   const [open, setOpen] = useState(false);
   const running = !block.result && live;
   const failed = block.result ? !block.result.ok : false;
@@ -86,20 +86,58 @@ function ToolBlock({ block, live }: { block: Extract<Block, { kind: "tool" }>; l
   );
 }
 
+/** 连续的「思考 + 工具调用」收成一条胶囊摘要，点开才看明细：把视觉重心留给最终回答和审批卡片。 */
+function StepsGroup({ items, live }: { items: StepBlock[]; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  const summary = summarizeSteps(items);
+  const done = summary.tools - (summary.running ? 1 : 0);
+  const runningLabel = summary.running ? toolLabel(summary.running.server, summary.running.tool) || summary.running.tool : null;
+
+  let title: string;
+  if (live) title = runningLabel ? `正在调用 ${runningLabel}…${done > 0 ? `（已完成 ${done} 步）` : ""}` : summary.tools > 0 ? `已完成 ${summary.tools} 步，继续处理中…` : "思考中…";
+  else title = summary.tools > 0 ? `已完成 ${summary.tools} 步检索与分析` : "思考过程";
+  const Icon = live ? null : summary.failed > 0 ? AlertTriangle : Check;
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        title={summary.names.length ? `调用的工具：${summary.names.join("、")}` : undefined}
+        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-panel py-1 pl-2.5 pr-2 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+      >
+        {Icon ? <Icon className={cx("size-3.5 shrink-0", summary.failed > 0 ? "text-warn" : "text-ok")} /> : <Spinner className="text-ink-3" />}
+        <span className="min-w-0 truncate font-medium">{title}</span>
+        {summary.failed > 0 && !live && <span className="shrink-0 text-warn">· {summary.failed} 步失败</span>}
+        {!live && summary.names.length > 0 && <span className="hidden min-w-0 truncate text-ink-3 sm:inline">{summary.names.slice(0, 3).join(" · ")}</span>}
+        <ChevronDown className={cx("size-3.5 shrink-0 text-ink-3 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="ma-fade-in ml-3 mt-2 space-y-1.5 border-l border-line pl-2.5">
+          {items.map((item, index) =>
+            item.kind === "thinking" ? <ThinkingBlock key={index} text={item.text} live={false} /> : <ToolBlock key={`${item.callId}-${index}`} block={item} live={live} />,
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AssistantTurn({ turn }: { turn: Turn }) {
-  const blocks = useMemo(() => buildBlocks(turn.events), [turn.events]);
+  const blocks = useMemo(() => groupSteps(buildBlocks(turn.events)), [turn.events]);
   const finish = finishReasonOf(turn.events);
   const streaming = turn.status === "streaming";
   const openDialog = useUi((s) => s.openDialog);
   const setRightTab = useUi((s) => s.setRightTab);
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-3">
       {blocks.map((block, index) => {
         const last = index === blocks.length - 1;
         switch (block.kind) {
-          case "thinking":
-            return <ThinkingBlock key={index} text={block.text} live={streaming && last} />;
+          case "steps":
+            return <StepsGroup key={index} items={block.items} live={streaming && last} />;
           case "text":
             return <Markdown key={index} text={block.text} />;
           case "tool":
@@ -120,11 +158,6 @@ function AssistantTurn({ turn }: { turn: Turn }) {
       {streaming && blocks.length === 0 && (
         <div className="flex items-center gap-1.5 text-xs text-ink-3">
           <Spinner /> 正在连接 Agent…
-        </div>
-      )}
-      {streaming && blocks.length > 0 && blocks[blocks.length - 1]?.kind === "tool" && !blocks.some((b) => b.kind === "tool" && b.approval) && (
-        <div className="flex items-center gap-1.5 text-xs text-ink-3">
-          <Spinner /> 调用工具中…
         </div>
       )}
       {turn.status === "aborted" && <p className="text-xs text-ink-3">已停止生成。</p>}
@@ -208,9 +241,12 @@ function Composer() {
   const setIncludeEmail = useChat((s) => s.setIncludeEmail);
   const detail = useData((s) => s.detail);
   const llm = useData((s) => s.llm);
+  const toolCheck = useData((s) => s.toolCheck);
   const openDialog = useUi((s) => s.openDialog);
   const [text, setText] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
+  // 用户刚检测过当前这个模型，并且它不会调用工具：Agent 读不了邮件，提前说清楚
+  const noTools = Boolean(llm?.configured && toolCheck && !toolCheck.supported && toolCheck.key === `${llm.base_url}|${llm.model}`);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -233,6 +269,14 @@ function Composer() {
           尚未配置大模型，Agent 对话不可用。
           <button type="button" onClick={() => openDialog("llm")} className="ml-1 font-medium underline">
             去配置
+          </button>
+        </Notice>
+      )}
+      {noTools && (
+        <Notice tone="warn" className="mb-2">
+          检测显示：模型 <code className="font-mono">{llm?.model}</code> 不会调用工具，Agent 读不了邮件、也用不了 MCP。请换一个（如 gpt-4o）。
+          <button type="button" onClick={() => openDialog("llm")} className="ml-1 font-medium underline">
+            去更换
           </button>
         </Notice>
       )}

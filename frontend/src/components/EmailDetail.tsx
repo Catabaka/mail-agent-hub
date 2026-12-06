@@ -243,7 +243,7 @@ export function EmailDetail() {
 
   return (
     <section className={cx("min-w-0 flex-1 overflow-y-auto bg-surface", loading && "opacity-70 transition-opacity")} aria-label="邮件详情">
-      <div className="mx-auto max-w-[780px] space-y-5 px-6 py-6">
+      <div className="mx-auto max-w-[980px] space-y-5 px-6 py-6">
         <header className="space-y-3">
           <h1 className="text-[18px] font-semibold leading-snug tracking-tight text-ink">{email.subject || "（无主题）"}</h1>
           <div className="flex items-start gap-3">

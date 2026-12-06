@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AlertTriangle, Check, ChevronRight, CircleDashed, Mail, ShieldQuestion, X } from "lucide-react";
 import type { Approval, ApprovalOrigin, ApprovalStatus } from "../api/types";
 import { cx } from "../lib/cx";
+import { plainReason } from "../lib/markdown";
 import { formatShort } from "../lib/format";
 import { useData } from "../store/data";
 import { Badge, Button, JsonBlock, Notice, Spinner } from "./ui";
@@ -106,7 +107,7 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
       </div>
 
       <div className="space-y-2 px-3 pb-3">
-        {approval.reason && <p className="leading-relaxed text-ink-2">{approval.reason}</p>}
+        {approval.reason && <p className="leading-relaxed text-ink-2" title={approval.reason}>{plainReason(approval.reason)}</p>}
 
         {approval.email_id && (
           <button

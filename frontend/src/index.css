@@ -102,6 +102,15 @@
   }
 }
 
+/* 拖拽分隔条期间：全局光标、禁止选中文字、不让 iframe（HTML 邮件）吞掉指针事件 */
+body.ma-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.ma-resizing iframe {
+  pointer-events: none;
+}
+
 @utility field {
   @apply w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-3;
   @apply transition-[border-color,box-shadow] focus:border-accent focus:shadow-[0_0_0_3px_rgb(24_24_27/0.08)];

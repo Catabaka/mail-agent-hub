@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Optional, Union
@@ -32,12 +33,35 @@ class FakeLLM:
         self.script: list[Reply] = []
         self.requests: list[dict[str, Any]] = []
         self.authorizations: list[str] = []
+        # GET /v1/models：可由测试改写状态码、正文（dict 按 JSON，bytes 原样）与延迟
+        self.models_status = 200
+        self.models_body: Any = {"object": "list", "data": [{"id": "mock-model", "object": "model", "owned_by": "mock"}]}
+        self.models_delay = 0.0
+        self.model_requests: list[tuple[str, str]] = []  # (路径, Authorization)
         self._lock = threading.Lock()
         owner = self
 
         class _Request(BaseHTTPRequestHandler):
             def log_message(self, *_: Any) -> None:
                 pass
+
+            def do_GET(self) -> None:
+                with owner._lock:
+                    owner.model_requests.append((self.path, self.headers.get("Authorization", "")))
+                    status, body, delay = owner.models_status, owner.models_body, owner.models_delay
+                if delay:
+                    time.sleep(delay)
+                try:
+                    if isinstance(body, bytes):
+                        self.send_response(status)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self._json(status, body)
+                except (BrokenPipeError, ConnectionError):
+                    pass
 
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))

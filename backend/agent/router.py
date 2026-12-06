@@ -1,4 +1,4 @@
-"""Agent 模块的 HTTP 接口（contracts/api.md #2–#3、#19–#40）。
+"""Agent 模块的 HTTP 接口（contracts/api.md #2–#3、#19–#40、#46–#47）。
 
 错误以 ApiError 抛出，由应用层（backend/main.py）的异常处理器格式化。
 """
@@ -29,8 +29,12 @@ from backend.schemas import (
     ClassifyResponse,
     EmailDetail,
     ErrorCode,
+    LLMModelList,
+    LLMModelsRequest,
     LLMSettings,
     LLMSettingsUpdate,
+    LLMTestRequest,
+    LLMTestResult,
     McpConfig,
     McpServerList,
     McpServerStatus,
@@ -60,6 +64,25 @@ def get_llm_settings():
 @router.put("/settings/llm", response_model=LLMSettings)
 def put_llm_settings(payload: LLMSettingsUpdate):
     return llm.update_settings(payload)
+
+
+@router.post("/settings/llm/models", response_model=LLMModelList)
+def list_llm_models(payload: Optional[LLMModelsRequest] = None):
+    """用界面上正在填写（可能尚未保存）的 base_url / api_key 查询服务商提供的模型。"""
+    payload = payload or LLMModelsRequest()
+    base_url, api_key = llm.resolve_probe_credentials(payload.base_url, payload.api_key)
+    return LLMModelList(items=llm.list_models(base_url, api_key))
+
+
+@router.post("/settings/llm/test", response_model=LLMTestResult)
+def test_llm_tool_calling(payload: Optional[LLMTestRequest] = None):
+    """检测模型会不会发起工具调用（Agent 读邮件、用 MCP 都靠它）。用界面上现填的值，不保存。"""
+    payload = payload or LLMTestRequest()
+    base_url, api_key = llm.resolve_probe_credentials(payload.base_url, payload.api_key)
+    model = (payload.model or llm.load_config().model or "").strip()
+    if not model:
+        raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "请先填写模型名称")
+    return llm.test_tool_calling(base_url, api_key, model)
 
 
 # --- 分类 ---------------------------------------------------------------------

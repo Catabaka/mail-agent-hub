@@ -835,6 +835,196 @@ def test_llm_settings_endpoint(client, data_root):
     assert api(client, "PUT", "/api/settings/llm", json={**update, "api_key": ""})["configured"] is False
 
 
+@pytest.fixture
+def provider():
+    """一个没有写进任何配置的服务商端点：模型列表由界面上现填的地址和 Key 去查。"""
+    server = FakeLLM()
+    server.models_body = {"object": "list", "data": [
+        {"id": "Zeta", "owned_by": "vendor"}, {"id": "alpha"}, {"id": "alpha"}, {"id": "  "},
+        {"id": "beta-1", "owned_by": ""}, "plain-string-id", {"name": "gamma"}, {"id": "x" * 201}]}
+    yield server
+    server.close()
+
+
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def test_models_are_listed_with_the_values_typed_in_the_dialog(client, data_root, provider):
+    listed = api(client, "POST", "/api/settings/llm/models",
+                 json={"base_url": provider.base_url, "api_key": "sk-typed-key-123"})
+    assert [(m["id"], m["owned_by"]) for m in listed["items"]] == [
+        ("alpha", None), ("beta-1", None), ("gamma", None), ("plain-string-id", None), ("Zeta", "vendor")]
+    assert provider.model_requests == [("/v1/models", "Bearer sk-typed-key-123")]
+    # 只是查询：什么都没保存
+    assert api(client, "GET", "/api/settings/llm")["api_key_set"] is False
+    assert not (data_root / "settings.json").exists()
+    # 用户把 /chat/completions 也粘进去了：照样查 /models
+    api(client, "POST", "/api/settings/llm/models",
+        json={"base_url": provider.base_url + "/chat/completions/", "api_key": "sk-typed-key-123"})
+    assert provider.model_requests[-1][0] == "/v1/models"
+
+
+def test_models_reuse_the_saved_key_only_for_the_same_endpoint(client, provider):
+    api(client, "PUT", "/api/settings/llm", json={"base_url": provider.base_url, "model": "m", "api_key": "sk-saved-key-777"})
+    saved = "Bearer sk-saved-key-777"
+    api(client, "POST", "/api/settings/llm/models")  # 整个请求体都省略
+    api(client, "POST", "/api/settings/llm/models", json={"base_url": provider.base_url + "/", "api_key": ""})
+    assert [auth for _, auth in provider.model_requests] == [saved, saved]
+    # 换了地址却没重填 Key：不能把旧服务商的 Key 带过去
+    assert error_code(client, "POST", "/api/settings/llm/models", 409,
+                      json={"base_url": "http://127.0.0.1:1/v1"}) == "LLM_NOT_CONFIGURED"
+    assert error_code(client, "POST", "/api/settings/llm/models", 409,
+                      json={"base_url": "https://other.example/v1"}) == "LLM_NOT_CONFIGURED"
+    assert len(provider.model_requests) == 2
+    typed = api(client, "POST", "/api/settings/llm/models", json={"base_url": provider.base_url, "api_key": "sk-new-1"})
+    assert typed["items"] and provider.model_requests[-1][1] == "Bearer sk-new-1"
+
+
+def test_models_follow_environment_settings(client, fake_llm):
+    api(client, "POST", "/api/settings/llm/models")
+    assert fake_llm.model_requests == [("/v1/models", f"Bearer {API_KEY}")]
+    # 环境变量里的 Key 同样不会被带去另一个地址
+    assert error_code(client, "POST", "/api/settings/llm/models", 409,
+                      json={"base_url": "https://api.example.invalid/v1"}) == "LLM_NOT_CONFIGURED"
+    assert len(fake_llm.model_requests) == 1
+
+
+def test_models_ask_for_missing_input_before_touching_the_network(client, provider):
+    assert error_code(client, "POST", "/api/settings/llm/models", 409) == "LLM_NOT_CONFIGURED"  # 什么都没配
+    assert error_code(client, "POST", "/api/settings/llm/models", 409,
+                      json={"base_url": "https://api.example.invalid/v1"}) == "LLM_NOT_CONFIGURED"  # 缺 Key
+    assert error_code(client, "POST", "/api/settings/llm/models", 422, json={"base_url": "ftp://x"}) == "VALIDATION_ERROR"
+    # 本机端点（Ollama 等）可以不带 Key，此时不发 Authorization
+    api(client, "POST", "/api/settings/llm/models", json={"base_url": provider.base_url})
+    assert provider.model_requests == [("/v1/models", "")]
+
+
+@pytest.mark.parametrize(
+    "status, body, expected",
+    [
+        (401, {"error": {"message": "bad key"}}, "鉴权失败"),
+        (403, {"error": {"message": "nope"}}, "鉴权失败"),
+        (404, {"error": {"message": "no route"}}, "没有提供模型列表接口"),
+        (302, {}, "重定向"),
+        (500, {"error": {"message": "boom"}}, "HTTP 500"),
+        (200, b"<html>login</html>", "不是 JSON"),
+        (200, {"unexpected": True}, "没有可识别的模型列表"),
+    ],
+)
+def test_model_listing_failures_are_readable_and_never_leak_the_key(client, provider, status, body, expected):
+    provider.models_status, provider.models_body = status, body
+    response = client.post("/api/settings/llm/models", json={"base_url": provider.base_url, "api_key": "sk-leaky-key-999"})
+    assert response.status_code == 502, response.text
+    error = response.json()["error"]
+    assert error["code"] == "LLM_REQUEST_FAILED" and expected in error["message"]
+    assert "sk-leaky-key-999" not in response.text
+
+
+def test_model_listing_redacts_a_key_echoed_by_the_provider(client, provider):
+    provider.models_status, provider.models_body = 500, {"error": {"message": "invalid key sk-echoed-key-555"}}
+    response = client.post("/api/settings/llm/models", json={"base_url": provider.base_url, "api_key": "sk-echoed-key-555"})
+    assert response.status_code == 502 and "sk-echoed-key-555" not in response.text and "***" in response.text
+
+
+def test_model_listing_reports_unreachable_and_slow_endpoints(client, provider):
+    dead = f"http://127.0.0.1:{free_port()}/v1"
+    body = api(client, "POST", "/api/settings/llm/models", 502, json={"base_url": dead, "api_key": "sk-x"})
+    assert body["error"]["code"] == "LLM_REQUEST_FAILED" and "无法连接" in body["error"]["message"]
+    provider.models_delay = 0.8
+    with pytest.raises(ApiError) as slow:
+        llm.list_models(provider.base_url, "sk-x", timeout=0.2)
+    assert slow.value.code == ErrorCode.LLM_REQUEST_FAILED and "超时" in slow.value.message
+
+
+SEARCH_CALL = Reply(tool_calls=[("mail_tools__search_emails", {"query": ""})])
+
+
+def test_tool_call_check_passes_a_model_that_calls_the_tool(client, data_root, provider):
+    provider.script = [SEARCH_CALL]
+    result = api(client, "POST", "/api/settings/llm/test",
+                 json={"base_url": provider.base_url, "api_key": "sk-typed-key-123", "model": "good-model"})
+    assert result["model"] == "good-model" and result["tool_calls_supported"] is True
+    assert result["reply_excerpt"] is None and result["latency_ms"] >= 0
+    (request,) = provider.requests
+    assert request["model"] == "good-model" and request["stream"] is True and request["tool_choice"] == "required"
+    assert [t["function"]["name"] for t in request["tools"]] == ["mail_tools__search_emails"]
+    assert provider.authorizations == ["Bearer sk-typed-key-123"]
+    assert not (data_root / "settings.json").exists()  # 只是检测：什么都没保存
+
+
+def test_tool_call_check_flags_a_model_that_ignores_tools_and_shows_what_it_said(client, provider):
+    body = {"base_url": provider.base_url, "api_key": "sk-x", "model": "chatty"}
+    provider.script = [Reply(content="请先开启 Gmail 扩展程序。")]
+    result = api(client, "POST", "/api/settings/llm/test", json=body)
+    assert result["tool_calls_supported"] is False and result["reply_excerpt"] == "请先开启 Gmail 扩展程序。"
+    provider.script = [Reply(content="字" * 600)]
+    assert len(api(client, "POST", "/api/settings/llm/test", json=body)["reply_excerpt"]) == 200
+    provider.script = [Reply(content="")]  # 什么都没说
+    assert api(client, "POST", "/api/settings/llm/test", json=body)["reply_excerpt"] is None
+
+
+def test_tool_call_check_retries_without_tool_choice_when_the_endpoint_rejects_it(client, provider):
+    provider.script = [Reply(status=400, error="tool_choice is not supported"), SEARCH_CALL]
+    result = api(client, "POST", "/api/settings/llm/test",
+                 json={"base_url": provider.base_url, "api_key": "sk-x", "model": "m"})
+    assert result["tool_calls_supported"] is True
+    assert provider.requests[0]["tool_choice"] == "required" and "tool_choice" not in provider.requests[1]
+
+
+def test_tool_call_check_uses_saved_settings_for_whatever_is_omitted(client, provider):
+    api(client, "PUT", "/api/settings/llm", json={"base_url": provider.base_url, "model": "saved-model", "api_key": "sk-saved-key-777"})
+    provider.script = [SEARCH_CALL]
+    assert api(client, "POST", "/api/settings/llm/test")["model"] == "saved-model"
+    assert provider.requests[0]["model"] == "saved-model" and provider.authorizations == ["Bearer sk-saved-key-777"]
+    # 换了地址却没重填 Key：不能把旧 Key 带过去，也不会发出任何请求
+    assert error_code(client, "POST", "/api/settings/llm/test", 409,
+                      json={"base_url": "https://other.example/v1", "model": "m"}) == "LLM_NOT_CONFIGURED"
+    assert len(provider.requests) == 1
+
+
+def test_tool_call_check_needs_a_model_name(client, provider):
+    assert error_code(client, "POST", "/api/settings/llm/test", 409,
+                      json={"base_url": provider.base_url, "api_key": "sk-x"}) == "LLM_NOT_CONFIGURED"
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (Reply(status=401, error="bad key"), "鉴权失败"),
+        (Reply(status=404, error="model not found"), "HTTP 404"),
+        (Reply(status=500, error="boom sk-echoed-key-555"), "HTTP 500"),
+    ],
+)
+def test_tool_call_check_failures_are_readable_and_never_leak_the_key(client, provider, reply, expected):
+    provider.script = [reply]
+    response = client.post("/api/settings/llm/test",
+                           json={"base_url": provider.base_url, "api_key": "sk-echoed-key-555", "model": "m"})
+    assert response.status_code == 502, response.text
+    error = response.json()["error"]
+    assert error["code"] == "LLM_REQUEST_FAILED" and expected in error["message"]
+    assert "sk-echoed-key-555" not in response.text
+    assert len(provider.requests) == 1  # 检测不重试
+
+
+def test_tool_call_check_reports_an_unreachable_endpoint(client):
+    body = api(client, "POST", "/api/settings/llm/test", 502,
+               json={"base_url": f"http://127.0.0.1:{free_port()}/v1", "api_key": "sk-x", "model": "m"})
+    assert body["error"]["code"] == "LLM_REQUEST_FAILED" and "无法连接" in body["error"]["message"]
+
+
+def test_model_listing_accepts_common_response_shapes(client, provider):
+    for body in ({"models": [{"id": "a"}, {"id": "b"}]}, [{"id": "a"}, {"model": "b"}], {"data": ["a", "b"]}):
+        provider.models_body = body
+        listed = api(client, "POST", "/api/settings/llm/models", json={"base_url": provider.base_url, "api_key": "k"})
+        assert [m["id"] for m in listed["items"]] == ["a", "b"]
+    provider.models_body = {"data": []}
+    assert api(client, "POST", "/api/settings/llm/models", json={"base_url": provider.base_url, "api_key": "k"}) == {"items": []}
+
+
 def test_demo_import_classification_and_rules_end_to_end(client, data_root):
     imported = api(client, "POST", "/api/demo/import")
     assert imported["classification"]["succeeded"] == 20  # 入库钩子自动触发分类（无 LLM：预置结果）
@@ -1160,3 +1350,12 @@ def test_contract_documents_match_the_code():
     assert codes == {code.value: status for code, status in schemas.ERROR_STATUS.items()}
     assert re.search(rf"版本 `{re.escape(CONTRACT_VERSION)}`", text)
     assert f'"contract_version": "{CONTRACT_VERSION}"' in text
+
+
+def test_agent_system_prompt_steers_toward_sidebar_friendly_output():
+    """Agent 回复显示在窄侧边栏：提示词要引导“分组标题 + 精简列表”，避免宽表格。"""
+    from backend.agent.orchestrator import SYSTEM_PROMPT
+
+    assert "分组标题" in SYSTEM_PROMPT and "精简列表" in SYSTEM_PROMPT
+    assert "避免宽表格" in SYSTEM_PROMPT
+    assert "当前时间" not in SYSTEM_PROMPT  # 时间由 build_messages 追加

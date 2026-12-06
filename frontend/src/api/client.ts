@@ -1,4 +1,4 @@
-// HTTP 客户端：覆盖 contracts/api.md v1.2.0 的 45 个接口。
+// HTTP 客户端：覆盖 contracts/api.md v1.4.0 的 47 个接口。
 // 约定：每个接口只通过 request / openStream / fileUrl 的“字面量方法 + 路径”调用，
 // tests/test_frontend_contract.py 会逐条对照接口总表，漏接或多接都会失败。
 
@@ -31,8 +31,12 @@ import type {
   ErrorBody,
   ErrorCode,
   Health,
+  LLMModelList,
+  LLMModelsRequest,
   LLMSettings,
   LLMSettingsUpdate,
+  LLMTestRequest,
+  LLMTestResult,
   McpConfig,
   McpServerList,
   McpServerStatus,
@@ -166,6 +170,8 @@ export const api = {
   health: (signal?: AbortSignal) => request<Health>("GET", "/api/health", { signal }),
   getLlmSettings: () => request<LLMSettings>("GET", "/api/settings/llm"),
   putLlmSettings: (body: LLMSettingsUpdate) => request<LLMSettings>("PUT", "/api/settings/llm", { body }),
+  listLlmModels: (body: LLMModelsRequest) => request<LLMModelList>("POST", "/api/settings/llm/models", { body }),
+  testLlmToolCalling: (body: LLMTestRequest) => request<LLMTestResult>("POST", "/api/settings/llm/test", { body }),
 
   // 账号
   listAccounts: () => request<AccountList>("GET", "/api/accounts"),

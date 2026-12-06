@@ -39,9 +39,9 @@ def _client_endpoints() -> list[tuple[str, str]]:
     return found
 
 
-def test_client_covers_exactly_the_45_documented_endpoints():
+def test_client_covers_exactly_the_47_documented_endpoints():
     documented = _doc_endpoints()
-    assert len(documented) == 45, "接口总表应有 45 行"
+    assert len(documented) == 47, "接口总表应有 47 行"
     used = _client_endpoints()
     assert sorted(used) == sorted(documented), (
         f"前端漏接：{sorted(set(documented) - set(used))}；前端多接：{sorted(set(used) - set(documented))}"
@@ -145,7 +145,14 @@ def test_frontend_security_rules():
     joined = "\n".join(code.values())
     assert "dangerouslySetInnerHTML" not in joined, "不得把邮件内容当 HTML 注入页面"
     assert "innerHTML" not in re.sub(r"//.*", "", joined)
-    assert "localStorage" not in joined and "sessionStorage" not in joined, "API Key 等敏感信息不能被前端持久化"
+    assert "sessionStorage" not in joined, "API Key 等敏感信息不能被前端持久化"
+    # localStorage 只允许布局偏好（列宽 / 折叠）使用，且仅限 store/layout.ts 一个文件
+    allowed = SRC / "store" / "layout.ts"
+    users = [p for p, text in code.items() if "localStorage" in text]
+    assert users == [allowed], f"localStorage 只能由 store/layout.ts 使用：{users}"
+    layout_code = code[allowed].lower()
+    for word in ("api_key", "apikey", "token", "password", "secret", "email"):
+        assert word not in layout_code, f"布局存储里不能出现敏感字段：{word}"
     assert re.search(r'<iframe[^>]*sandbox=""', joined), "HTML 原文必须放进无权限沙箱 iframe"
     assert not re.search(r"https?://[^\"'`\s]*/api", joined), "前端必须用相对路径 /api 访问后端，不能写死主机与端口"
     assert "eval(" not in joined and "new Function(" not in joined

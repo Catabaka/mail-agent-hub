@@ -1,6 +1,6 @@
 # MailAgent Hub — HTTP / SSE 接口契约
 
-> 版本 `1.2.0`（变更记录见 `SPEC.md` §14）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
+> 版本 `1.4.0`（变更记录见 `SPEC.md` §14）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
 >
 > 代码块标注 ```` ```json ModelName ```` 表示该示例必须能通过同名 Pydantic 模型校验。
 > “归属”指实现该接口的模块（`mail` = `backend/mail/`，`agent` = `backend/agent/`，`main` = Wave 2 集成）。
@@ -54,6 +54,8 @@
 | 43 | `GET /api/drafts/{draft_id}` | — | 200 `Draft` | mail |
 | 44 | `DELETE /api/drafts/{draft_id}` | — | 204 | mail |
 | 45 | `POST /api/drafts/{draft_id}/send` | — | 200 `Draft` | mail |
+| 46 | `POST /api/settings/llm/models` | `LLMModelsRequest`（可省略） | 200 `LLMModelList` | agent |
+| 47 | `POST /api/settings/llm/test` | `LLMTestRequest`（可省略） | 200 `LLMTestResult` | agent |
 
 ## 1. 通用约定
 
@@ -190,7 +192,7 @@
 {
   "status": "ok",
   "version": "0.1.0",
-  "contract_version": "1.2.0",
+  "contract_version": "1.4.0",
   "workspace": "live",
   "llm_configured": false
 }
@@ -223,6 +225,58 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
   "model": "qwen2.5:7b",
   "api_key": "ollama",
   "send_attachment_text": false
+}
+```
+
+### `POST /api/settings/llm/models`
+
+获取服务商提供的可用模型，供界面让用户挑选而不必手敲模型 ID。**不保存任何设置。** 后端以 `GET {base_url}/models` 查询（兼容 OpenAI 协议的 `{"data": [...]}`，也接受 `models` 键或纯数组），不跟随重定向，超时 15 秒。
+
+- `base_url` 省略则用已保存的；`api_key` 省略或为空串则沿用已保存的 Key，**但仅当 `base_url` 与已保存的一致**——地址已改而没有重新填 Key 时返回 `LLM_NOT_CONFIGURED`，避免把旧服务商的 Key 发给新地址。
+- 回环地址（本机 Ollama 等）可不带 Key；其他地址必须有 Key。
+- 返回按 `id` 不区分大小写排序、去重，最多 1000 项；服务端返回空列表时 `items` 为空数组。
+- 错误：`LLM_NOT_CONFIGURED`（缺 Base URL / Key，或地址变更后未重填 Key）；`LLM_REQUEST_FAILED`（连接失败、超时、鉴权失败、服务商没有 `/models` 接口、返回格式无法识别）。错误消息不含 Key。
+
+```json LLMModelsRequest
+{
+  "base_url": "https://llm.example.com/v1",
+  "api_key": "sk-typed-in-the-dialog"
+}
+```
+
+```json LLMModelList
+{
+  "items": [
+    { "id": "example-model", "owned_by": "example" },
+    { "id": "example-model-mini", "owned_by": null }
+  ]
+}
+```
+
+### `POST /api/settings/llm/test`
+
+检测模型**会不会发起工具调用**。Agent 读邮件、用 MCP 工具都靠 tool call；有些中转端点或模型会忽略 `tools`、只当聊天回复，此时 Agent 会说“没有工具”。**不保存任何设置。**
+
+后端用一个假工具（`mail_tools__search_emails`）向 `{base_url}/chat/completions` 发一次最小的流式请求：先带 `tool_choice: "required"`，端点返回 400 时退回不带 `tool_choice` 再试一次；一看到工具调用就中止。模型已说了约 400 字仍没调用，也中止并判定不支持。超时 40 秒。
+
+- `base_url` / `api_key` 的解析规则与 `POST /api/settings/llm/models` 相同（Key 只在 `base_url` 未改动时沿用已保存的）；`model` 省略则用已保存的模型。
+- `tool_calls_supported = false` 时 `reply_excerpt` 是模型实际回复的开头（至多 200 字），供用户判断原因；为 `true` 时为 `null`。
+- 能收到模型的回复才算检测成功（HTTP 200）；连不上、超时、鉴权失败、模型不存在等返回 `LLM_REQUEST_FAILED`；缺 Base URL / Key / 模型名返回 `LLM_NOT_CONFIGURED`。错误消息不含 Key。
+
+```json LLMTestRequest
+{
+  "base_url": "https://llm.example.com/v1",
+  "api_key": "sk-typed-in-the-dialog",
+  "model": "example-model"
+}
+```
+
+```json LLMTestResult
+{
+  "model": "example-model",
+  "tool_calls_supported": false,
+  "latency_ms": 1840,
+  "reply_excerpt": "我暂时无法读取你的邮箱，请先开启扩展程序……"
 }
 ```
 

@@ -21,10 +21,12 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Optional, TypeVar, Union
 from urllib.parse import urlsplit
 
+import httpx
 import openai
+from pydantic import SecretStr
 
 from backend.db import data_dir, dpapi
-from backend.schemas import LLMConfigSource, LLMSettings, LLMSettingsUpdate
+from backend.schemas import ApiError, ErrorCode, LLMConfigSource, LLMModel, LLMSettings, LLMSettingsUpdate, LLMTestResult
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,183 @@ def update_settings(update: LLMSettingsUpdate) -> LLMSettings:
 def is_loopback_url(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return host in _LOOPBACK or host.endswith(".localhost")
+
+
+# --- 可用模型列表 -------------------------------------------------------------
+
+MODELS_TIMEOUT = 15.0
+MAX_MODELS_BYTES = 4 * 1024 * 1024
+MAX_MODELS = 1000
+_CHAT_PATH = re.compile(r"/chat/completions/?$", re.I)
+
+
+def _endpoint(url: str) -> str:
+    return _CHAT_PATH.sub("", url.strip()).rstrip("/")
+
+
+def resolve_probe_credentials(base_url: Optional[str], api_key: Optional[SecretStr]) -> tuple[str, str]:
+    """决定用哪个地址和 Key 去查模型列表。
+
+    界面从不拿到已保存的 Key，所以留空表示沿用已保存的；但只在地址没变时才沿用，
+    避免把旧服务商的 Key 发给用户刚换上的另一个地址。
+    """
+    saved = load_config()
+    url = _endpoint(base_url or saved.base_url or "")
+    if not url:
+        raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "请先填写 Base URL")
+    typed = (api_key.get_secret_value() if api_key else "").strip()
+    if typed:
+        return url, typed
+    if saved.api_key:
+        if _endpoint(saved.base_url or "").lower() == url.lower():
+            return url, saved.api_key
+        raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "Base URL 与已保存的不同，请重新填写这个服务商的 API Key")
+    if is_loopback_url(url):  # 本机的 Ollama / vLLM 等通常不校验 Key
+        return url, ""
+    raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "请先填写 API Key")
+
+
+def _model_entries(payload: Any) -> list[LLMModel]:
+    items = payload
+    if isinstance(payload, dict):
+        items = payload.get("data")
+        if items is None:
+            items = payload.get("models")
+    if not isinstance(items, list):
+        raise ApiError(ErrorCode.LLM_REQUEST_FAILED, "返回内容里没有可识别的模型列表，请检查 Base URL 是否填到 /v1 为止")
+    models: dict[str, LLMModel] = {}
+    for item in items:
+        raw_id, owner = (item, None) if isinstance(item, str) else (None, None)
+        if isinstance(item, dict):
+            raw_id = next((item[k] for k in ("id", "model", "name") if isinstance(item.get(k), str)), None)
+            owner = item.get("owned_by") if isinstance(item.get("owned_by"), str) else None
+        model_id = (raw_id or "").strip()
+        if model_id and len(model_id) <= 200 and model_id not in models:
+            models[model_id] = LLMModel(id=model_id, owned_by=(owner or "").strip()[:100] or None)
+        if len(models) >= MAX_MODELS:
+            break
+    return sorted(models.values(), key=lambda m: (m.id.lower(), m.id))
+
+
+def list_models(base_url: str, api_key: str, *, timeout: float = MODELS_TIMEOUT) -> list[LLMModel]:
+    """GET {base_url}/models，兼容 OpenAI 协议及常见变体（data / models / 纯数组）。
+
+    不跟随重定向（避免 Key 被带去别处）；错误信息里不含 Key。
+    """
+    url = f"{_endpoint(base_url)}/models"
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    def failure(message: str) -> ApiError:
+        return ApiError(ErrorCode.LLM_REQUEST_FAILED, message.replace(api_key, "***") if api_key else message)
+
+    try:
+        with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not is_loopback_url(url)) as client:
+            with client.stream("GET", url, headers=headers) as response:
+                status = response.status_code
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body += chunk
+                    if len(body) > MAX_MODELS_BYTES:
+                        raise failure("返回的数据过大，已放弃解析")
+    except httpx.TimeoutException:
+        raise failure(f"获取模型列表超时（{timeout:g} 秒）") from None
+    except httpx.InvalidURL:
+        raise failure("Base URL 格式不正确") from None
+    except httpx.HTTPError:
+        raise failure("无法连接该服务，请检查 Base URL 与网络") from None
+
+    if status in (401, 403):
+        raise failure(f"鉴权失败（HTTP {status}），请检查 API Key")
+    if status in (404, 405, 501):
+        raise failure(f"该服务没有提供模型列表接口（HTTP {status}），请手动填写模型名称")
+    if 300 <= status < 400:
+        raise failure(f"服务返回了重定向（HTTP {status}），请检查 Base URL 是否填写完整")
+    if status >= 400:
+        detail = " ".join(bytes(body[:400]).decode("utf-8", "replace").split())
+        raise failure(f"服务返回 HTTP {status}" + (f": {detail[:160]}" if detail else ""))
+    try:
+        payload = json.loads(bytes(body).decode("utf-8-sig"))
+    except ValueError:
+        raise failure("返回的内容不是 JSON，请检查 Base URL 是否填到 /v1 为止") from None
+    return _model_entries(payload)
+
+
+# --- 工具调用检测 -------------------------------------------------------------
+# 有些中转端点 / 模型会直接忽略 tools 参数（只当聊天回复），Agent 就读不到邮件。
+# 这里用一个假工具发一次最小请求，看模型会不会真的发起调用。
+
+TEST_TIMEOUT = 40.0
+TEST_EXCERPT = 200
+_TEST_TEXT_LIMIT = 400  # 模型已经说了这么多还没调用工具，就不必再等了
+_TEST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "mail_tools__search_emails",
+        "description": "检索邮件，返回匹配的邮件列表。",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "关键词，可为空"}},
+            "required": [],
+        },
+    },
+}
+_TEST_MESSAGES = [
+    {"role": "system", "content": "你是邮件助手。需要邮件内容时必须先调用工具。"},
+    {"role": "user", "content": "帮我整理一下所有邮件，并把重要的概括一下"},
+]
+
+
+def _probe_tool_call(client: openai.OpenAI, model: str, tool_choice: Optional[str]) -> tuple[bool, str]:
+    """流式请求一次；看到工具调用就立刻收手。返回 (是否调用了工具, 模型说的话)。"""
+    request: dict[str, Any] = {"model": model, "messages": _TEST_MESSAGES, "tools": [_TEST_TOOL], "stream": True}
+    if tool_choice:
+        request["tool_choice"] = tool_choice
+    stream = client.chat.completions.create(**request)
+    called, text = False, ""
+    try:
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if delta is not None:
+                if any(part.function and part.function.name for part in delta.tool_calls or []):
+                    called = True
+                    break
+                text += delta.content or ""
+            if choice.finish_reason or len(text) >= _TEST_TEXT_LIMIT:
+                break
+    finally:
+        stream.close()
+    return called, text
+
+
+def test_tool_calling(base_url: str, api_key: str, model: str, *, timeout: float = TEST_TIMEOUT) -> LLMTestResult:
+    config = LLMConfig(base_url=base_url, model=model, api_key=api_key or "EMPTY", timeout=timeout)
+    options: dict[str, Any] = {"base_url": base_url, "api_key": config.api_key, "timeout": timeout, "max_retries": 0}
+    if is_loopback_url(base_url):  # 本机端点不走系统代理
+        options["http_client"] = openai.DefaultHttpxClient(trust_env=False)
+    started = time.monotonic()
+    try:
+        with openai.OpenAI(**options) as client:
+            try:
+                called, text = _probe_tool_call(client, model, "required")
+            except openai.BadRequestError:  # 部分端点不接受 tool_choice：退回让模型自己决定
+                called, text = _probe_tool_call(client, model, None)
+    except openai.OpenAIError as exc:
+        message = str(_translate(exc, config)[0])
+        raise ApiError(ErrorCode.LLM_REQUEST_FAILED, message.replace(api_key, "***") if api_key else message) from None
+    except Exception as exc:  # 流中途断开等传输层错误
+        raise ApiError(ErrorCode.LLM_REQUEST_FAILED, f"LLM 响应中断: {type(exc).__name__}") from None
+    excerpt = " ".join(text.split())[:TEST_EXCERPT]
+    return LLMTestResult(
+        model=model,
+        tool_calls_supported=called,
+        latency_ms=int((time.monotonic() - started) * 1000),
+        reply_excerpt=None if called else (excerpt or None),
+    )
 
 
 def _client_options(config: LLMConfig) -> dict[str, Any]:

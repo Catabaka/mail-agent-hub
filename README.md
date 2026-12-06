@@ -15,7 +15,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 | 前端 | React 19 + Vite + Tailwind CSS v4 + TypeScript（`frontend/`） |
 | 后端 | FastAPI + SQLite + `imap-tools` + `mcp`（`backend/`），只监听 `127.0.0.1` |
 | MCP | 3 个内置 stdio Server（`mcp_servers/`：邮件检索、日程 .ics、附件归档），可再接 http / sse 远程 Server |
-| 契约 | `contracts/api.md`（45 个接口，版本 1.2.0）、`backend/schemas.py`、`SPEC.md` |
+| 契约 | `contracts/api.md`（47 个接口，版本 1.4.0）、`backend/schemas.py`、`SPEC.md` |
 
 前端构建后由 FastAPI 同源托管（`frontend/dist`），页面只访问相对路径 `/api`，没有跨域。
 
@@ -64,6 +64,9 @@ cd frontend; npm run dev                             # 前端 http://127.0.0.1:5
 | 大模型设置 | `settings.json`（API Key 用 Windows DPAPI 加密，界面不回显） |
 | MCP 配置 | `mcp_config.json`（界面「MCP 插件配置」里可直接编辑） |
 | 日志 | `logs\desktop.log` |
+| 上次使用的本地端口 | `desktop_port.txt`（窗口模式优先复用，被占用才换新的） |
+
+「获取模型」只是向 `{Base URL}/models` 查询，「检测工具调用」只是向 `{Base URL}/chat/completions` 发一次最小的测试请求，两者都不会保存任何设置；Key 留空时沿用已保存的 Key，但只在 Base URL 没改的情况下，换了地址必须重新填这个服务商的 Key。检测结果只存在内存里，重启后需要重新检测。
 
 大模型也可用环境变量提供（优先于界面里保存的值）：`MAILAGENT_LLM_BASE_URL`、`MAILAGENT_LLM_API_KEY`、`MAILAGENT_LLM_MODEL`、可选 `MAILAGENT_LLM_TIMEOUT`。
 
@@ -72,7 +75,8 @@ cd frontend; npm run dev                             # 前端 http://127.0.0.1:5
 ### 赛前（现场开讲之前 5 分钟）
 
 1. 双击 `start_desktop.bat`，窗口打开后顶栏会出现黄色 **「未配置 LLM」**。
-2. 点它（或左栏 **LLM 模型配置**），填入商业 API 的 `Base URL`（到 `/v1` 为止）、`模型名称`、`API Key`，保存。可用弹窗里的「快速填入」。
+2. 点它（或左栏 **LLM 模型配置**），填入商业 API 的 `Base URL`（到 `/v1` 为止）和 `API Key`，然后点 **「获取模型」**，从服务商返回的列表里直接选模型（支持筛选），再点 **「检测工具调用」**，确认显示「支持工具调用」后保存。可用弹窗里的「快速填入」。服务商不提供模型列表时（点后会提示），手动填模型名称即可。
+   - **为什么要检测**：Agent 读邮件、用 MCP 工具全靠模型的工具调用（function calling）。个别中转端点上的模型（例如某些 `gemini-*` 别名）会直接忽略工具定义，只当聊天回复，Agent 就会说“没有开启扩展 / 没有邮件工具”。检测会让模型试着调一次假工具；不通过就换 `gpt-4o`、`gpt-4o-mini` 这类支持函数调用的模型。
 3. 点击右上角 **「演示模式一键重置」**：清空并重新导入 20 封演示邮件，界面回到初始状态。
 4. 点左栏 **一键 AI 分类 ▾ → 强制重新分类全部**，确认大模型链路通畅（顶栏黄色提示消失，邮件卡片上的来源标记显示 "LLM 抽取"）。
 5. 现场网络不稳时：不配置 LLM 也能完整演示——分类会使用本地规则兜底（卡片标记为 "规则兜底"），Agent 对话与自然语言规则解析则需要模型。
@@ -96,15 +100,22 @@ cd frontend; npm run dev                             # 前端 http://127.0.0.1:5
 - 想演示批准后的真实效果：日程 `.ics` 与归档文件都落在数据目录的 `demo\calendar`、`demo\archive` 下，重置时一并清空。
 - 关闭窗口即可退出；如果窗口异常没关，用 `start_desktop.bat console` 运行并 `Ctrl+C`。
 
+## 界面：分栏与 Agent 排版
+
+- **分栏可调**：左栏 ↔ 邮件列表、邮件列表 ↔ 详情、详情 ↔ Agent 栏之间有分隔条，悬停高亮；拖动实时调宽（有最小 / 最大限制，详情区始终保留至少 420 px），**双击分隔条（或聚焦后按 Home）恢复默认宽度**，聚焦后可用 ←/→ 微调（Shift 加速）。
+- **一键折叠**：顶栏左侧、右侧的面板按钮折叠 / 展开左栏与 Agent 栏；折叠只是收起宽度，Agent 对话与正在进行的流式输出不受影响，折叠时有待审批动作会在按钮上显示数量角标。
+- **偏好持久化**：列宽与折叠状态存在浏览器 `localStorage`（键 `mailagent.layout.v1`，只有数字和布尔值，不含任何凭证）。因为 `localStorage` 按端口隔离，桌面窗口会优先复用上次的端口，重启后布局仍在。
+- **Agent 回复**：支持 Markdown 表格（对齐、横向滚动不撑破侧栏）、标题、嵌套列表、引用；优先级 / 截止时间类的加粗会显示成徽章。连续的「思考 + 工具调用」折叠成一条「已完成 N 步检索与分析」摘要，点开才看明细，需要审批的调用始终单独成卡。系统提示词会引导 Agent 在窄侧栏里优先输出「分组标题 + 精简列表」，避免宽表格。
+
 ## 测试
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v     # 后端、MCP、Agent、桌面封装、前后端契约对账
-cd frontend; npm test                        # 前端单元测试（SSE 解析、倒计时、事件归并）
+cd frontend; npm test                        # 前端单元测试（SSE 解析、倒计时、事件归并、分栏边界、Markdown 表格）
 cd frontend; npm run build                   # 类型检查 + 生产构建，必须零错误
 ```
 
-`tests/test_frontend_contract.py` 会把前端 API 客户端逐条对照 `contracts/api.md` 的 45 个接口与 `backend/schemas.py` 的字段；`tests/test_desktop.py` 会真的拉起桌面后端并验证优雅退出与强杀后无 MCP 子进程残留。
+`tests/test_frontend_contract.py` 会把前端 API 客户端逐条对照 `contracts/api.md` 的 47 个接口与 `backend/schemas.py` 的字段；`tests/test_desktop.py` 会真的拉起桌面后端并验证优雅退出与强杀后无 MCP 子进程残留。
 
 ## 已知限制
 

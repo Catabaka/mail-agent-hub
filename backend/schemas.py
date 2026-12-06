@@ -1,4 +1,4 @@
-"""MailAgent Hub 公共契约模型（版本 1.2.0）。
+"""MailAgent Hub 公共契约模型（版本 1.4.0）。
 
 与 contracts/api.md 一一对应；行为语义见 SPEC.md。
 并行开发分支只读引用本文件：缺字段请停下上报，不要自行修改。
@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-CONTRACT_VERSION = "1.2.0"
+CONTRACT_VERSION = "1.4.0"
 DEMO_EMAIL_COUNT = 20
 
 
@@ -342,6 +342,37 @@ class LLMSettingsUpdate(ContractModel):
     model: Optional[str] = Field(default=None, max_length=200)
     api_key: Optional[SecretStr] = None  # None=保留原值，""=清除
     send_attachment_text: bool = False
+
+
+class LLMModelsRequest(ContractModel):
+    """获取可用模型：字段都省略时使用已保存的设置。"""
+
+    base_url: Optional[HttpUrlStr] = None  # None = 使用已保存的 base_url
+    api_key: Optional[SecretStr] = None  # None 或 "" = 使用已保存的 Key（仅当 base_url 未改动）
+
+
+class LLMModel(ContractModel):
+    id: str
+    owned_by: Optional[str]
+
+
+class LLMModelList(ContractModel):
+    items: list[LLMModel]
+
+
+class LLMTestRequest(ContractModel):
+    """检测模型能否调用工具：字段都省略时使用已保存的设置。"""
+
+    base_url: Optional[HttpUrlStr] = None  # None = 使用已保存的 base_url
+    api_key: Optional[SecretStr] = None  # None 或 "" = 使用已保存的 Key（仅当 base_url 未改动）
+    model: Optional[str] = Field(default=None, max_length=200)  # None = 使用已保存的模型
+
+
+class LLMTestResult(ContractModel):
+    model: str
+    tool_calls_supported: bool
+    latency_ms: int
+    reply_excerpt: Optional[str]  # 模型没有调用工具时它回了什么（至多 200 字），供用户判断
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
-// 与 backend/schemas.py（契约 1.2.0）一一对应的前端类型。
+// 与 backend/schemas.py（契约 1.4.0）一一对应的前端类型。
 // 只放类型与枚举常量；改动前先对照 contracts/api.md。
 
-export const CONTRACT_VERSION = "1.2.0";
+export const CONTRACT_VERSION = "1.4.0";
 
 export const CATEGORIES = ["求职实习", "学业科研", "账单发票", "重要通知", "低优降噪"] as const;
 export type Category = (typeof CATEGORIES)[number];
@@ -112,6 +112,36 @@ export interface LLMSettingsUpdate {
   /** null/省略 = 保留原值；"" = 清除 */
   api_key?: string | null;
   send_attachment_text: boolean;
+}
+
+/** 字段都省略 = 用已保存的设置；api_key 省略/空串 = 沿用已保存的 Key（仅当 base_url 未改动）。 */
+export interface LLMModelsRequest {
+  base_url?: string | null;
+  api_key?: string | null;
+}
+
+export interface LLMModel {
+  id: string;
+  owned_by: string | null;
+}
+
+export interface LLMModelList {
+  items: LLMModel[];
+}
+
+/** 字段都省略 = 用已保存的设置；api_key 规则同 LLMModelsRequest。 */
+export interface LLMTestRequest {
+  base_url?: string | null;
+  api_key?: string | null;
+  model?: string | null;
+}
+
+export interface LLMTestResult {
+  model: string;
+  tool_calls_supported: boolean;
+  latency_ms: number;
+  /** 模型没有调用工具时它回了什么（至多 200 字）；支持时为 null */
+  reply_excerpt: string | null;
 }
 
 // ---- 账号 ----

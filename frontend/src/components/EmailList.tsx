@@ -122,7 +122,7 @@ export function EmailList() {
   const filtered = filter.category !== null || filter.view !== "all" || filter.q.trim() !== "" || filter.accountId !== null;
 
   return (
-    <section className="flex min-h-0 w-[clamp(290px,23vw,348px)] shrink-0 flex-col border-r border-line bg-surface" aria-label="邮件列表">
+    <section className="flex min-h-0 w-full flex-col border-r border-line bg-surface" aria-label="邮件列表">
       <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line px-3.5">
         <div className="min-w-0">
           <span className="truncate text-[13px] font-semibold text-ink">{title}</span>
