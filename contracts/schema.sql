@@ -1,4 +1,4 @@
--- MailAgent Hub SQLite 契约 1.0.0
+-- MailAgent Hub SQLite 契约 1.2.0（表结构与 1.0.0 相同）
 -- 每个工作区（live / demo）各一份数据库。本脚本可重复执行。
 -- 每个连接都需执行: PRAGMA foreign_keys = ON;
 -- 时间列一律存 UTC ISO 8601: YYYY-MM-DDTHH:MM:SS+00:00

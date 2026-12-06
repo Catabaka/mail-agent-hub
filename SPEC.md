@@ -1,6 +1,6 @@
 # MailAgent Hub — 产品与技术规格（SPEC）
 
-> 契约版本 `1.0.0`（Phase 0 锁定）
+> 契约版本 `1.2.0`（变更记录见 §14）
 >
 > | 真源 | 管什么 |
 > |---|---|
@@ -18,12 +18,12 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 
 **MVP 四项能力**
 
-1. 多邮箱 IMAP 同步（QQ / 163 / 学校邮箱 / 自定义）+ 本地 SQLite 存储 + 20 封脱敏演示邮件一键导入/重置。
+1. 多邮箱 IMAP 同步（QQ / 163 / 学校邮箱 / 自定义）+ SMTP 回复发送与本地草稿 + 本地 SQLite 存储 + 20 封脱敏演示邮件一键导入/重置。
 2. AI 结构化分类与要素抽取 + 自然语言自定义规则。
 3. 内置 Agent + 可插拔 MCP 引擎（`stdio` / `http` / `sse`）+ 3 个本地 Server + Human-in-the-Loop 审批。
 4. 三栏式桌面控制台 + MCP 配置管理弹窗。
 
-**本期不做**：SMTP 发信（只生成回复草稿）、Gmail/Outlook OAuth2 登录、自定义分类、多用户、云同步、移动端。
+**本期不做**：未经用户逐条批准的自动发信（内置 Agent 只能提交发信审批，MCP Server 永远不能发信）、Gmail/Outlook OAuth2 登录、自定义分类、多用户、云同步、移动端。
 
 ## 2. 技术栈与运行约定
 
@@ -50,7 +50,7 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 ### 3.1 硬性规则
 
 1. **邮箱凭证、邮件正文、附件只存本机**：SQLite + 本地目录。不设任何项目自有服务器，不上传到任何第三方存储，无遥测。
-2. **允许的出网只有三类**：(a) 用户配置的 IMAP 服务器；(b) 用户配置的 LLM 端点；(c) 用户主动添加并启用的远程 MCP Server。
+2. **允许的出网只有三类**：(a) 用户配置的 IMAP / SMTP 服务器；(b) 用户配置的 LLM 端点；(c) 用户主动添加并启用的远程 MCP Server。
 3. 未配置 LLM 时应用仍可用：同步、浏览、演示、规则匹配、审批执行全部本地完成（分类走本地兜底）。Agent 对话需要 LLM。
 
 ### 3.2 发给 LLM 的内容上限
@@ -69,13 +69,16 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 ```
 <DATA_DIR>\
   workspace.json          {"workspace": "live" | "demo"}，缺失视为 live
-  settings.json           LLM 设置（API Key 经 DPAPI 加密）
+  settings.json           {"llm": {base_url, model, api_key_dpapi, send_attachment_text}}；API Key 经 DPAPI 加密，
+                          手写的明文 api_key 首次读取后自动加密改写；环境变量 MAILAGENT_LLM_* 优先
   mcp_config.json         首次启动从 contracts/mcp_config.example.json 复制
+  logs\mcp-<server>.log   stdio 类 MCP Server 的 stderr
   live\                   真实数据
     mailagent.db
     attachments\<account_id>\<email_id>\<安全文件名>
     archive\              file_archiver 输出
     calendar\             calendar_ics 输出
+    drafts\               本地回复草稿（.eml），已发送的移入 drafts\sent\
   demo\                   演示数据，结构同 live\，与真实数据物理隔离
 ```
 
@@ -140,7 +143,7 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 
 - `ai_status`：`pending`（刚入库）→ `done` \| `failed`。`done` 当且仅当存在抽取结果。
 - `ai_source`：`llm` \| `heuristic`（本地关键词/正则兜底）\| `fixture`（演示邮件预置结果）\| `manual`（用户手改）。
-- 来源选择：已配置 LLM → `llm`；否则若邮件带 `fixture_ai_json` → `fixture`；否则 → `heuristic`。
+- 来源选择：已配置 LLM → 先过本地降噪前置过滤（纯验证码与明显推广广告直接归 `低优降噪`，来源 `heuristic`，不调用 LLM），其余 → `llm`；未配置 LLM 或调用失败 → 若邮件带 `fixture_ai_json` 则 `fixture`，否则 `heuristic`。
 - LLM 返回无法通过 `AIExtraction` 校验时重试 1 次，仍失败则按上述兜底链处理，并在 `ai_error` 记录原因。兜底也失败且此前没有结果时才置 `failed`（已有结果则保留，仍为 `done`）。
 - `ai_source = manual` 的邮件在重新分类时跳过，除非 `force = true`。
 
@@ -232,6 +235,7 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 - 基于 LLM function calling 的循环，单轮最多 8 次工具调用（超出 `finish_reason = max_steps`）。
 - 工具来自已启用且连接成功的 MCP Server，暴露给 LLM 的函数名为 `<server>__<tool>`（超过 64 字符时截断并加哈希后缀）。
 - 过程以 SSE 事件输出（思考 / 工具调用 / 工具结果 / 待审批 / 文本 / 结束），格式见 `contracts/api.md` §8。`thinking` 仅在模型端点提供推理内容或 Agent 有阶段性计划时发送。
+- 宿主内置写工具（不是 MCP Server，不出现在 `/api/mcp/*`）：`mail_actions.save_draft`（保存回复草稿）与 `mail_actions.send_reply`（SMTP 发送，演示工作区不提供）。一律需要审批；收件人限定为原邮件的发件人/收件人/抄送，参数（`to`、`subject`）在生成审批时补全，批准的就是将要发出的内容。规则与手动审批不能引用它们。
 - 需审批的调用**不阻塞**当前流：创建 `pending` 审批、发 `approval_required`，向模型回填“等待用户审批”，本轮以 `finish_reason = awaiting_approval` 结束。批准后不自动续跑；下一条用户消息时，会话上下文须带上该会话各审批的最新状态与结果。
 
 ## 8. MCP 引擎
@@ -239,7 +243,7 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 ### 8.1 配置
 
 - 格式见 `contracts/mcp_config.example.json`（模型 `McpConfig`）。`transport`：`stdio`、`http`（Streamable HTTP）、`sse`（旧版 HTTP+SSE）。
-- Server 名匹配 `^[a-z0-9]+(_[a-z0-9]+)*$`（因此不含 `__`）。
+- Server 名匹配 `^[a-z0-9]+(_[a-z0-9]+)*$`（因此不含 `__`）；`mail_actions` 为内置保留名，不能出现在配置里。
 - 字符串中的变量在连接时展开、保存时保持原样：`${PYTHON}`（当前解释器）、`${APP_ROOT}`（应用根目录）、`${DATA_DIR}`、`${env:NAME}`。密钥应写成 `${env:NAME}`。
 - 内置三个本地 Server 默认启用；两个远程示例默认关闭。
 
@@ -259,16 +263,19 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 | `archive_attachments` | `email_id: str`；`category: str \| null = null`（缺省取 AI 分类，无则 `未分类`；传值须为 §4 之一） | 写 | `{email_id, directory, files: [{attachment_id, filename, path}], summary_path}` |
 | `list_archive` | `category: str \| null`，`date_from: "YYYY-MM-DD" \| null`，`date_to: 同左` | 读 | `{files: [{category, date, email_id, filename, path}]}` |
 
-归档目录：`archive\<分类>\<邮件本地日期 YYYY-MM-DD>\<email_id>\`，内含附件副本与 `summary.md`。重复归档覆盖同名文件（幂等）。无附件的邮件返回错误。
+- 附件归档为 `archive\<分类>\<邮件本地日期 YYYY-MM-DD>_<清洗后的附件名>`。
+- 同目录生成该邮件的摘要 `<日期>_<清洗后的主题>__<email_id>.summary.md`，首行是机器可读的 HTML 注释元数据（`list_archive` 据此列举）。`.summary.md` 后缀为摘要专用，同后缀的附件会改名。
+- 幂等：目标文件已存在且内容相同则复用；内容不同（同名附件）则追加 ` (2)`、` (3)`，绝不覆盖别的邮件的文件。
+- 无附件的邮件返回错误。
 
 **`calendar_ics`**
 
 | 工具 | 参数 | 类别 | 返回 |
 |---|---|---|---|
-| `create_event` | `title: str`；`start: str`（ISO 8601 带时区）；`end: str \| null`（缺省 start + 1h）；`description: str = ""`；`email_id: str \| null`；`reminder_minutes: int = 60` | 写 | `{uid, path, title, start, end}` |
+| `create_event` | `title: str`；`start: str`（DDL / 开始时间，ISO 8601 带时区）；`end: str \| null`（缺省 start + 1h）；`description: str = ""`；`email_id: str \| null`；`reminder_minutes: int = 60`（0 表示不设提醒）；`location: str \| null`；`url: str \| null`（仅 `http` `https` `mailto`） | 写 | `{uid, path, title, start, end}` |
 | `list_events` | `date_from: str \| null`，`date_to: str \| null` | 读 | `{events: [{uid, title, start, end, path, email_id}]}` |
 
-输出 `calendar\*.ics`（RFC 5545，UTF-8，CRLF）。`uid` 由 `email_id + title + start` 确定性生成，重复创建覆盖同一文件。
+输出 `calendar\*.ics`（RFC 5545，UTF-8，CRLF，75 字节折行，时间用 UTC）。`uid` 由 `email_id + title + start` 确定性生成，重复创建覆盖同一文件。
 
 **`mail_tools`**（全部只读，不发信、不落盘、不调 LLM）
 
@@ -310,7 +317,7 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 ## 10. 演示模式
 
 - **一键导入**：切换到 `demo` 工作区，从 `fixtures/demo/` 导入 20 封 `.eml`（按 `Message-ID` 去重，可重复点击），触发分类流水线。
-- **一键重置**：清空 `demo\` 工作区（数据库、附件、归档、日程），**绝不触碰 `live\`**；不跟随符号链接/目录联接；Windows 下须先关闭数据库连接再删文件。重置后停留在当前工作区。
+- **一键重置**：清空 `demo\` 工作区（数据库、附件、归档、日程、草稿）后**重新导入 20 封演示邮件**，**绝不触碰 `live\`**；不跟随符号链接/目录联接；Windows 下须先关闭数据库连接再删文件（仍被占用时退化为清空全部表）。重置后停留在当前工作区。
 - **退出演示**：切回 `live`。
 - `demo` 工作区内不能添加账号；演示账号 `is_demo = true`、无凭证、不可同步。
 
@@ -352,11 +359,11 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 
 | 分支 / 阶段 | 独占目录 | 测试目录 | 负责的接口 |
 |---|---|---|---|
-| `feat/mail-sync` | `backend/mail/` `backend/db/` `fixtures/` | `tests/mail/` | `/api/accounts*`、`/api/emails`（列表/详情/PATCH/附件）、`/api/categories`、`/api/demo/*` |
-| `feat/mcp-servers` | `mcp_servers/` | `tests/mcp/` | §8.3 全部工具 |
-| `feat/agent-engine` | `backend/agent/` | `tests/agent/` | `/api/settings/llm`、`/api/emails/{id}/classify`、`/api/classify`、`/api/rules*`、`/api/agent/*`、`/api/mcp/*`、`/api/approvals*` |
+| `feat/mail-sync` | `backend/mail/` `backend/db/` `fixtures/` | `tests/test_mail_sync.py` | `/api/accounts*`、`/api/emails`（列表/详情/PATCH/附件）、`/api/categories`、`/api/demo/*` |
+| `feat/mcp-servers` | `mcp_servers/` | `tests/test_mcp_servers.py` | §8.3 全部工具 |
+| `feat/agent-engine` | `backend/agent/` | `tests/test_agent_engine.py` | `/api/settings/llm`、`/api/emails/{id}/classify`、`/api/classify`、`/api/rules*`、`/api/agent/*`、`/api/mcp/*`、`/api/approvals*` |
 | `feat/frontend-ui` | `frontend/` | `frontend/` 内 | 全部界面；先做 Mock 模式 |
-| Wave 2 集成 | `backend/main.py` | `tests/e2e/` | `/api/health`、路由装配、异常处理、Host/Origin 中间件 |
+| Wave 2 集成 | `backend/main.py` | `tests/test_agent_engine.py`（含 HTTP / SSE 端到端） | `/api/health`、路由装配、异常处理、Host/Origin 中间件 |
 | Wave 3 桌面 | `desktop/` | — | 窗口封装 |
 
 公共只读：`SPEC.md`、`contracts/`、`backend/schemas.py`、`backend/__init__.py`、`requirements.txt`。需要新依赖时上报。
@@ -386,6 +393,9 @@ async def shutdown() -> None
 
 Wave 2 在 `backend/main.py` 中执行 `set_post_ingest_hook(classify_emails)`。
 
+- hook 被调用期间，工作区解析固定指向**新邮件所在的工作区**（`backend.db.use_workspace`），即使 `workspace.json` 指向另一个。后台同步任务同样在启动时固定工作区。
+- 数据访问统一走 `backend.db`：`with connect() as conn:`（自动提交/回滚并关闭连接，开启 WAL 与外键）。MCP Server 是独立进程，不导入 `backend.db`，只导入 `backend.schemas` 并以只读方式打开数据库。
+
 - 路由内一律 `raise ApiError(code, message, details)`（定义在 `backend/schemas.py`），由统一异常处理器转成 `api.md` 的错误格式。各分支在自己的测试应用里注册同样的处理器。
 - 表写入归属：`accounts` `emails`（含 PATCH）`attachments` 归 mail；`email_ai` `rules` `approvals` `chat_*` 归 agent。两处例外：mail 的 `PATCH /api/emails/{id}` 修改分类/紧急度/待回复时更新 `email_ai` 并置 `source = manual`；agent 的分类流水线更新 `emails.ai_status` 与 `emails.ai_error`。演示重置由 mail 清空整个 `demo\`。
 
@@ -393,7 +403,23 @@ Wave 2 在 `backend/main.py` 中执行 `set_post_ingest_hook(classify_emails)`�
 
 | 分支 | 必须跑通 |
 |---|---|
-| mail-sync | `pytest tests/mail`：演示导入 20 封、重复导入不增量、重置不影响 `live\`、凭证不出现在任何响应中 |
-| mcp-servers | `pytest tests/mcp`：三个 Server 的 stdio 握手、`list_tools` 与 §8.3 一致、写文件不越出 `WS_DIR` |
-| agent-engine | `pytest tests/agent`：状态机全部合法/非法转换、规则语义、无 LLM 兜底、SSE 事件序列 |
+| mail-sync | `pytest tests/test_mail_sync.py`：演示导入 20 封、重复导入不增量、重置不影响 `live\`、凭证不出现在任何响应中 |
+| mcp-servers | `pytest tests/test_mcp_servers.py`：三个 Server 的 stdio 握手、`list_tools` 与 §8.3 一致、写文件不越出 `WS_DIR` |
+| agent-engine | `pytest tests/test_agent_engine.py`：降噪与结构化分类、规则语义、无 LLM 兜底、真实拉起 MCP、审批状态机、SSE 事件序列 |
 | frontend-ui | `npm run build` 通过；Mock 数据符合 `api.md` 示例 |
+
+## 13. 回复草稿与 SMTP 发送
+
+实现于 `backend/mail/`（服务层），HTTP 接口见 `contracts/api.md` §11。
+
+- 发信只有两条路：用户在界面上显式发送草稿；或内置 Agent 提交 `mail_actions.send_reply` 审批、用户批准后发送（§7）。MCP Server 没有任何发信能力。同一草稿并发发送只放行一个。
+- 草稿是标准 `.eml`（带 `X-Unsent: 1`、`In-Reply-To`、`References`），存于 `WS_DIR\drafts\`；发送成功后移入 `drafts\sent\`。
+- SMTP 预设：`qq` → `smtp.qq.com:465`，`163` → `smtp.163.com:465`；`school` / `custom` 由 IMAP 主机推导（`imap.` 前缀换成 `smtp.`，端口 465），调用方可显式覆盖。
+- 465 使用 TLS，其他端口强制 STARTTLS；明文连接只允许回环地址。授权码与 IMAP 相同。
+- 演示账号与演示工作区只能存草稿，不能发送。
+
+## 14. 变更记录
+
+- `1.2.0`（第 3 轮开发）：新增草稿与发信 HTTP 接口（api.md §11，#41–#45）与错误码 `DRAFT_NOT_FOUND` `DRAFT_ALREADY_SENT` `MAIL_SEND_FAILED`；内置 Agent 增加需审批的 `mail_actions.save_draft` / `send_reply`（§7、§13，放宽了 1.1.0 的“Agent 不提供发信能力”）；`mail_actions` 为 MCP 配置保留名；分类增加本地降噪前置过滤（§5.1）；明确 `settings.json` 与 `logs\` 目录（§3.3）；`POST /api/classify` 增加 `ACCOUNT_NOT_FOUND`；测试文件为 `tests/test_agent_engine.py`。数据库表结构未变。
+- `1.1.0`（第 2 轮开发）：增加 SMTP 回复发送与本地草稿（§13）；`file_archiver` 改为按分类平铺、日期作文件名前缀；`create_event` 增加 `location`、`url`；演示重置改为清空后重新导入；测试文件改放 `tests/` 根目录。HTTP 接口与数据库表结构未变。
+- `1.0.0`：Phase 0 初版。

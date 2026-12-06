@@ -1,0 +1,381 @@
+{
+  "accounts": [
+    {
+      "key": "qq",
+      "email": "linxiaoman@qq.example",
+      "display_name": "小满的 QQ 邮箱",
+      "provider": "qq"
+    },
+    {
+      "key": "163",
+      "email": "linxiaoman_job@163.example",
+      "display_name": "求职专用 163",
+      "provider": "163"
+    },
+    {
+      "key": "school",
+      "email": "2023110456@stu.example.edu.cn",
+      "display_name": "星海大学邮箱",
+      "provider": "school"
+    }
+  ],
+  "emails": [
+    {
+      "file": "01_job_written_test.eml",
+      "account": "qq",
+      "date_offset_hours": -3,
+      "is_read": false,
+      "expected": {
+        "category": "求职实习",
+        "summary": "星河科技后端岗在线笔试需在截止时间前完成，时长 120 分钟。",
+        "urgency": "high",
+        "ddl": "{{D+2}}T19:00:00+08:00",
+        "action_links": [
+          {
+            "label": "进入笔试",
+            "url": "https://exam.xinghe.example/entry?role=backend"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "02_job_interview.eml",
+      "account": "163",
+      "date_offset_hours": -5,
+      "is_read": false,
+      "expected": {
+        "category": "求职实习",
+        "summary": "云帆智能邀请参加后端实习一面，需在截止前回复选择场次。",
+        "urgency": "high",
+        "ddl": "{{D+1}}T18:00:00+08:00",
+        "action_links": [
+          {
+            "label": "确认面试场次",
+            "url": "https://hr.yunfan.example/confirm/a81"
+          }
+        ],
+        "amount": null,
+        "needs_reply": true
+      }
+    },
+    {
+      "file": "03_job_offer.eml",
+      "account": "163",
+      "date_offset_hours": -28,
+      "is_read": false,
+      "expected": {
+        "category": "求职实习",
+        "summary": "墨池软件发来寒假实习录用意向书，需回复确认并注明到岗日期。",
+        "urgency": "medium",
+        "ddl": "{{D+5}}T23:59:00+08:00",
+        "action_links": [],
+        "amount": null,
+        "needs_reply": true
+      }
+    },
+    {
+      "file": "04_job_referral.eml",
+      "account": "qq",
+      "date_offset_hours": -50,
+      "is_read": true,
+      "expected": {
+        "category": "求职实习",
+        "summary": "学长提供数据平台组实习内推，想参加需回信附简历和可实习天数。",
+        "urgency": "medium",
+        "ddl": null,
+        "action_links": [],
+        "amount": null,
+        "needs_reply": true
+      }
+    },
+    {
+      "file": "05_acad_advisor_paper.eml",
+      "account": "school",
+      "date_offset_hours": -8,
+      "is_read": false,
+      "expected": {
+        "category": "学业科研",
+        "summary": "导师催交论文第三、四章修改版，需逐条回应批注并回复确认。",
+        "urgency": "high",
+        "ddl": "{{D+2}}T22:00:00+08:00",
+        "action_links": [],
+        "amount": null,
+        "needs_reply": true
+      }
+    },
+    {
+      "file": "06_acad_lab_report.eml",
+      "account": "school",
+      "date_offset_hours": -20,
+      "is_read": false,
+      "expected": {
+        "category": "学业科研",
+        "summary": "操作系统实验三报告需在截止前提交课程平台，逾期按 60% 计分。",
+        "urgency": "high",
+        "ddl": "{{D+1}}T23:59:00+08:00",
+        "action_links": [
+          {
+            "label": "提交实验报告",
+            "url": "https://lms.example.edu.cn/os/lab3"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "07_acad_course_group.eml",
+      "account": "qq",
+      "date_offset_hours": -26,
+      "is_read": true,
+      "expected": {
+        "category": "学业科研",
+        "summary": "数据库大作业需组长在截止前回复组员名单与选题。",
+        "urgency": "medium",
+        "ddl": "{{D+7}}T17:00:00+08:00",
+        "action_links": [],
+        "amount": null,
+        "needs_reply": true
+      }
+    },
+    {
+      "file": "08_acad_conference.eml",
+      "account": "school",
+      "date_offset_hours": -52,
+      "is_read": true,
+      "expected": {
+        "category": "学业科研",
+        "summary": "论文被 ICSDE 2027 录用为短文，需在截止前提交终稿。",
+        "urgency": "medium",
+        "ddl": "{{D+12}}T23:59:00+08:00",
+        "action_links": [
+          {
+            "label": "提交终稿",
+            "url": "https://submit.icsde2027.example/camera-ready/214"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "09_bill_cloud.eml",
+      "account": "qq",
+      "date_offset_hours": -12,
+      "is_read": false,
+      "expected": {
+        "category": "账单发票",
+        "summary": "云杉云本月账单 128.50 元需按期支付，附电子发票。",
+        "urgency": "medium",
+        "ddl": "{{D+10}}T23:59:00+08:00",
+        "action_links": [
+          {
+            "label": "支付账单",
+            "url": "https://console.yunshan-cloud.example/billing/pay"
+          }
+        ],
+        "amount": {
+          "value": 128.5,
+          "currency": "CNY"
+        },
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "10_bill_rail.eml",
+      "account": "163",
+      "date_offset_hours": -72,
+      "is_read": true,
+      "expected": {
+        "category": "账单发票",
+        "summary": "星海南至云州东高铁电子发票 553.00 元已开具，可用于报销。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": {
+          "value": 553.0,
+          "currency": "CNY"
+        },
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "11_bill_tuition.eml",
+      "account": "school",
+      "date_offset_hours": -30,
+      "is_read": false,
+      "expected": {
+        "category": "账单发票",
+        "summary": "学费及住宿费合计 6200 元需在截止前通过统一支付平台缴纳。",
+        "urgency": "medium",
+        "ddl": "{{D+6}}T17:00:00+08:00",
+        "action_links": [
+          {
+            "label": "缴纳学费",
+            "url": "https://pay.example.edu.cn/tuition"
+          }
+        ],
+        "amount": {
+          "value": 6200.0,
+          "currency": "CNY"
+        },
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "12_bill_subscription.eml",
+      "account": "qq",
+      "date_offset_hours": -96,
+      "is_read": true,
+      "expected": {
+        "category": "账单发票",
+        "summary": "视频会员连续包月自动续费扣款 25.00 元成功。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": {
+          "value": 25.0,
+          "currency": "CNY"
+        },
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "13_notice_security.eml",
+      "account": "163",
+      "date_offset_hours": -1,
+      "is_read": false,
+      "expected": {
+        "category": "重要通知",
+        "summary": "邮箱出现新设备异地登录，若非本人需立即改密并检查授权码。",
+        "urgency": "high",
+        "ddl": null,
+        "action_links": [
+          {
+            "label": "检查账号安全",
+            "url": "https://safe-mail.example/account/check"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "14_notice_library.eml",
+      "account": "school",
+      "date_offset_hours": -10,
+      "is_read": false,
+      "expected": {
+        "category": "重要通知",
+        "summary": "两册借阅图书即将到期，需归还或在线续借。",
+        "urgency": "high",
+        "ddl": "{{D+2}}T21:00:00+08:00",
+        "action_links": [
+          {
+            "label": "在线续借",
+            "url": "https://lib.example.edu.cn/renew"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "15_notice_power.eml",
+      "account": "school",
+      "date_offset_hours": -36,
+      "is_read": true,
+      "expected": {
+        "category": "重要通知",
+        "summary": "南苑 3 号宿舍楼将在指定上午停电检修，请提前充电并关闭电器。",
+        "urgency": "medium",
+        "ddl": "{{D+4}}T08:00:00+08:00",
+        "action_links": [],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "16_notice_domain.eml",
+      "account": "qq",
+      "date_offset_hours": -48,
+      "is_read": false,
+      "expected": {
+        "category": "重要通知",
+        "summary": "个人博客域名即将到期，需及时续费以免解析中断。",
+        "urgency": "medium",
+        "ddl": "{{D+6}}T23:59:00+08:00",
+        "action_links": [
+          {
+            "label": "续费域名",
+            "url": "https://yutu-domain.example/renew"
+          }
+        ],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "17_noise_otp.eml",
+      "account": "qq",
+      "date_offset_hours": -2,
+      "is_read": true,
+      "expected": {
+        "category": "低优降噪",
+        "summary": "云门账号登录验证码邮件，10 分钟内有效。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "18_noise_promo.eml",
+      "account": "qq",
+      "date_offset_hours": -4,
+      "is_read": false,
+      "expected": {
+        "category": "低优降噪",
+        "summary": "好物集市年终大促推广邮件，无需处理。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "19_noise_newsletter.eml",
+      "account": "163",
+      "date_offset_hours": -60,
+      "is_read": true,
+      "expected": {
+        "category": "低优降噪",
+        "summary": "开发者周刊订阅内容，可有空再看。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": null,
+        "needs_reply": false
+      }
+    },
+    {
+      "file": "20_noise_recruit_ads.eml",
+      "account": "163",
+      "date_offset_hours": -120,
+      "is_read": false,
+      "expected": {
+        "category": "低优降噪",
+        "summary": "招聘平台群发的岗位与训练营广告，无需处理。",
+        "urgency": "low",
+        "ddl": null,
+        "action_links": [],
+        "amount": null,
+        "needs_reply": false
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-"""MailAgent Hub 公共契约模型（版本 1.0.0）。
+"""MailAgent Hub 公共契约模型（版本 1.2.0）。
 
 与 contracts/api.md 一一对应；行为语义见 SPEC.md。
 并行开发分支只读引用本文件：缺字段请停下上报，不要自行修改。
@@ -26,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-CONTRACT_VERSION = "1.0.0"
+CONTRACT_VERSION = "1.2.0"
 DEMO_EMAIL_COUNT = 20
 
 
@@ -196,6 +196,9 @@ class ErrorCode(str, Enum):
     EMAIL_NOT_FOUND = "EMAIL_NOT_FOUND"
     EMAIL_NOT_CLASSIFIED = "EMAIL_NOT_CLASSIFIED"
     ATTACHMENT_NOT_FOUND = "ATTACHMENT_NOT_FOUND"
+    DRAFT_NOT_FOUND = "DRAFT_NOT_FOUND"
+    DRAFT_ALREADY_SENT = "DRAFT_ALREADY_SENT"
+    MAIL_SEND_FAILED = "MAIL_SEND_FAILED"
     RULE_NOT_FOUND = "RULE_NOT_FOUND"
     RULE_PARSE_FAILED = "RULE_PARSE_FAILED"
     LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED"
@@ -230,6 +233,9 @@ ERROR_STATUS: dict[ErrorCode, int] = {
     ErrorCode.EMAIL_NOT_FOUND: 404,
     ErrorCode.EMAIL_NOT_CLASSIFIED: 409,
     ErrorCode.ATTACHMENT_NOT_FOUND: 404,
+    ErrorCode.DRAFT_NOT_FOUND: 404,
+    ErrorCode.DRAFT_ALREADY_SENT: 409,
+    ErrorCode.MAIL_SEND_FAILED: 502,
     ErrorCode.RULE_NOT_FOUND: 404,
     ErrorCode.RULE_PARSE_FAILED: 422,
     ErrorCode.LLM_NOT_CONFIGURED: 409,
@@ -578,6 +584,40 @@ class DemoResetResponse(ContractModel):
     deleted_emails: int = Field(ge=0)
     deleted_approvals: int = Field(ge=0)
     removed_paths: list[str]
+
+
+# ---------------------------------------------------------------------------
+# 回复草稿与发信
+# ---------------------------------------------------------------------------
+
+
+class DraftCreate(ContractModel):
+    email_id: ResourceId  # 被回复的邮件
+    body: str = Field(min_length=1, max_length=20000)
+    subject: Optional[str] = Field(default=None, max_length=500)  # 缺省 “Re: 原主题”
+    to: Optional[list[EmailAddressStr]] = Field(default=None, min_length=1, max_length=20)  # 缺省原发件人
+    cc: list[EmailAddressStr] = Field(default_factory=list, max_length=20)
+
+
+class DraftListQuery(ContractModel):
+    sent: bool = False
+
+
+class Draft(ContractModel):
+    id: ResourceId
+    account_id: str
+    email_id: str
+    to: list[str]
+    cc: list[str]
+    subject: str
+    body: str
+    created_at: AwareDatetime
+    sent: bool
+    path: str  # 本地 .eml 的绝对路径
+
+
+class DraftList(ContractModel):
+    items: list[Draft]
 
 
 # ---------------------------------------------------------------------------

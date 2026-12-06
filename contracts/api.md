@@ -1,6 +1,6 @@
 # MailAgent Hub — HTTP / SSE 接口契约
 
-> 版本 `1.0.0`（Phase 0 锁定）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
+> 版本 `1.2.0`（变更记录见 `SPEC.md` §14）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
 >
 > 代码块标注 ```` ```json ModelName ```` 表示该示例必须能通过同名 Pydantic 模型校验。
 > “归属”指实现该接口的模块（`mail` = `backend/mail/`，`agent` = `backend/agent/`，`main` = Wave 2 集成）。
@@ -49,6 +49,11 @@
 | 38 | `GET /api/approvals/{approval_id}` | — | 200 `Approval` | agent |
 | 39 | `POST /api/approvals/{approval_id}/approve` | `ApprovalDecision`（可省略） | 200 `Approval` | agent |
 | 40 | `POST /api/approvals/{approval_id}/reject` | `ApprovalDecision`（可省略） | 200 `Approval` | agent |
+| 41 | `GET /api/drafts` | query `DraftListQuery` | 200 `DraftList` | mail |
+| 42 | `POST /api/drafts` | `DraftCreate` | 201 `Draft` | mail |
+| 43 | `GET /api/drafts/{draft_id}` | — | 200 `Draft` | mail |
+| 44 | `DELETE /api/drafts/{draft_id}` | — | 204 | mail |
+| 45 | `POST /api/drafts/{draft_id}/send` | — | 200 `Draft` | mail |
 
 ## 1. 通用约定
 
@@ -102,6 +107,9 @@
 | `EMAIL_NOT_FOUND` | 404 | 邮件不存在 |
 | `EMAIL_NOT_CLASSIFIED` | 409 | 邮件尚无 AI 结果，无法手改 |
 | `ATTACHMENT_NOT_FOUND` | 404 | 附件不存在或文件丢失 |
+| `DRAFT_NOT_FOUND` | 404 | 草稿不存在 |
+| `DRAFT_ALREADY_SENT` | 409 | 草稿已发送或正在发送 |
+| `MAIL_SEND_FAILED` | 502 | SMTP 发送失败（认证、连接、拒收等；草稿保留） |
 | `RULE_NOT_FOUND` | 404 | 规则不存在 |
 | `RULE_PARSE_FAILED` | 422 | 无法把自然语言解析为规则 |
 | `LLM_NOT_CONFIGURED` | 409 | 该操作需要 LLM 但未配置 |
@@ -182,7 +190,7 @@
 {
   "status": "ok",
   "version": "0.1.0",
-  "contract_version": "1.0.0",
+  "contract_version": "1.2.0",
   "workspace": "live",
   "llm_configured": false
 }
@@ -206,6 +214,8 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
 ### `PUT /api/settings/llm`
 
 整体替换；例外：`api_key` 为 `null` 或省略表示保留原值，空字符串表示清除。环境变量仍优先生效。响应 `LLMSettings`。
+
+配置来源：环境变量 `MAILAGENT_LLM_BASE_URL`、`MAILAGENT_LLM_API_KEY`、`MAILAGENT_LLM_MODEL`（可选 `MAILAGENT_LLM_TIMEOUT` 秒）逐项优先于配置文件 `<DATA_DIR>\settings.json`。文件里的 `api_key_dpapi` 是 DPAPI 密文；手写在文件里的明文 `api_key` 会在首次读取后自动加密改写。
 
 ```json LLMSettingsUpdate
 {
@@ -497,14 +507,14 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
 
 ### `POST /api/demo/reset`
 
-清空演示数据库、附件、归档与日程目录；不触碰 `live`，不切换工作区。幂等。
+清空演示数据库、附件、归档、日程与草稿目录后重新导入 20 封演示邮件；不触碰 `live`，不切换工作区。幂等（重复调用结果一致）。`deleted_*` 为清空前的数量。错误：`DEMO_FIXTURES_MISSING`（此时不删除任何数据）。
 
 ```json DemoResetResponse
 {
   "workspace": "demo",
   "deleted_emails": 20,
   "deleted_approvals": 3,
-  "removed_paths": ["demo\\mailagent.db", "demo\\attachments", "demo\\archive", "demo\\calendar"]
+  "removed_paths": ["demo\\mailagent.db", "demo\\attachments", "demo\\archive", "demo\\calendar", "demo\\drafts"]
 }
 ```
 
@@ -524,7 +534,7 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
 
 ### `POST /api/classify`
 
-`email_ids = null` 表示范围内全部邮件（可用 `account_id` 限定）。`force = false` 时跳过已 `done` 的邮件；`force = true` 时重新分类（含 `manual`）。不存在的 ID 记入 `failures`。
+`email_ids = null` 表示范围内全部邮件（可用 `account_id` 限定，账号不存在返回 `ACCOUNT_NOT_FOUND`）。`force = false` 时跳过已 `done` 的邮件；`force = true` 时重新分类（含 `manual`）。不存在的 ID 记入 `failures`。
 
 ```json ClassifyRequest
 {
@@ -609,7 +619,7 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
 
 ### `POST /api/rules`
 
-`parsed = null` 时服务端解析 `natural_text`；前端可提交预览后编辑过的 `parsed`。响应 `201 Rule`。错误：`RULE_PARSE_FAILED`。
+`parsed = null` 时服务端解析 `natural_text`；前端可提交预览后编辑过的 `parsed`。响应 `201 Rule`。错误：`RULE_PARSE_FAILED`。规则的 `mcp_actions` 不能引用内置的草稿/发信工具（`server = mail_actions`），否则 `VALIDATION_ERROR`（`PATCH` 同）。
 
 ```json RuleCreate
 {
@@ -683,6 +693,8 @@ API Key 永不回传，只给 `api_key_set`。`configured` 为真当且仅当 `b
 `session_id = null` 时新建会话。`context` 把当前选中的账号/邮件交给 Agent。
 
 开始流之前的错误按普通 JSON 返回：`SESSION_NOT_FOUND`、`EMAIL_NOT_FOUND`、`ACCOUNT_NOT_FOUND`、`LLM_NOT_CONFIGURED`。
+
+Agent 可用的工具 = 已连接 MCP Server 的工具 + 宿主内置的写工具 `mail_actions.save_draft`（保存回复草稿）与 `mail_actions.send_reply`（发送回复，演示工作区不提供）。内置工具一律需要审批；收件人只能是原邮件的发件人/收件人/抄送，批准前参数已补全（`to`、`subject`），用户批准的就是将要发出的内容。`mail_actions` 不是 MCP Server：不出现在 `/api/mcp/*`，不能被规则或 `POST /api/approvals` 引用。
 
 ```json ChatRequest
 {
@@ -847,7 +859,7 @@ data: <单行 JSON，内含同名 type 字段>
 
 ## 9. MCP Server 配置
 
-配置全局生效（不分工作区）。
+配置全局生效（不分工作区）。Server 名 `mail_actions` 为内置保留名，出现在配置里返回 `MCP_CONFIG_INVALID`。
 
 ### `GET /api/mcp/config`
 
@@ -1042,3 +1054,61 @@ data: <单行 JSON，内含同名 type 字段>
 ### `POST /api/approvals/{approval_id}/reject`
 
 `pending → rejected`，不执行任何工具。请求体 `ApprovalDecision`（`note` 记录拒绝原因），返回 `Approval`。错误：`APPROVAL_NOT_FOUND`、`APPROVAL_INVALID_STATE`。
+
+`server = mail_actions`（内置草稿/发信工具）的审批只会由内置 Agent 生成，其参数在生成时已校验；其他来源的同类记录批准后一律 `failed`。
+
+
+## 11. 回复草稿与发信
+
+语义见 `SPEC.md` §13。草稿是工作区 `drafts\` 下的 `.eml` 文件；发信只由用户在界面显式发起（或批准内置 Agent 的发信审批）。
+
+### `GET /api/drafts`
+
+按创建时间倒序。查询参数（`DraftListQuery`）：`sent`（默认 `false`；`true` 列出已发送）。
+
+```json DraftList
+{
+  "items": [
+    {
+      "id": "drf_0123456789abcdef0123456789abcdef",
+      "account_id": "acc_01",
+      "email_id": "eml_01",
+      "to": ["hr@example.com"],
+      "cc": [],
+      "subject": "Re: 面试邀请",
+      "body": "您好，周一 14:00 可以参加。",
+      "created_at": "2026-12-05T10:00:00+08:00",
+      "sent": false,
+      "path": "C:\\Users\\me\\AppData\\Local\\MailAgentHub\\live\\drafts\\drf_0123456789abcdef0123456789abcdef.eml"
+    }
+  ]
+}
+```
+
+### `POST /api/drafts`
+
+基于一封已入库的邮件保存回复草稿，响应 `201 Draft`。`to` 缺省为原发件人，`subject` 缺省为 `Re: 原主题`。错误：`EMAIL_NOT_FOUND`；正文为空白或地址含非法字符时 `VALIDATION_ERROR`。
+
+```json DraftCreate
+{
+  "email_id": "eml_01",
+  "body": "您好，周一 14:00 可以参加。",
+  "subject": null,
+  "to": null,
+  "cc": []
+}
+```
+
+### `GET /api/drafts/{draft_id}`
+
+响应 `Draft`（示例见上，字段同 `DraftList` 的元素）。错误：`DRAFT_NOT_FOUND`。
+
+### `DELETE /api/drafts/{draft_id}`
+
+响应 `204`。错误：`DRAFT_NOT_FOUND`。
+
+### `POST /api/drafts/{draft_id}/send`
+
+用该邮件所属账号的授权码经 SMTP 发送，成功后草稿移入 `drafts\sent\`，返回 `sent = true` 的 `Draft`。发送失败时草稿保留。同一草稿并发发送只有一个会执行。
+
+错误：`DRAFT_NOT_FOUND`、`DRAFT_ALREADY_SENT`（已发送或正在发送）、`WORKSPACE_IS_DEMO`（演示工作区只能存草稿）、`MAIL_SEND_FAILED`（认证失败、连接失败、账号没有凭证等；`message` 不含授权码）。
