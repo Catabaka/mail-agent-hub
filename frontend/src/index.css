@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+/* 极简桌面工具质感：浅色中性灰层次、细边框、近黑主按钮；无渐变、无花哨阴影。 */
+@theme {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", "Microsoft YaHei UI", monospace;
+
+  --color-canvas: #f4f4f5;
+  --color-panel: #fafafa;
+  --color-surface: #ffffff;
+  --color-line: #e7e7ea;
+  --color-line-strong: #d6d6dc;
+  --color-hover: #f0f0f2;
+  --color-active: #e8e8ec;
+
+  --color-ink: #1b1b1f;
+  --color-ink-2: #5a5a64;
+  --color-ink-3: #8b8b96;
+  --color-accent: #18181b;
+  --color-accent-hover: #2c2c31;
+
+  --color-cat-job: #0f8a76;
+  --color-cat-job-soft: #e4f4f0;
+  --color-cat-academic: #4a6ba6;
+  --color-cat-academic-soft: #e9eff9;
+  --color-cat-billing: #a86f0c;
+  --color-cat-billing-soft: #faf0da;
+  --color-cat-important: #cc4a1c;
+  --color-cat-important-soft: #fceee7;
+  --color-cat-low: #8b8b96;
+  --color-cat-low-soft: #efeff1;
+
+  --color-danger: #c7372f;
+  --color-danger-soft: #fbeceb;
+  --color-warn: #a4650a;
+  --color-warn-soft: #fbf1dc;
+  --color-ok: #1d7a4b;
+  --color-ok-soft: #e4f3ea;
+  --color-info: #3b5f9e;
+  --color-info-soft: #e9eff9;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--color-ink);
+    background: var(--color-canvas);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid rgb(24 24 27 / 0.4);
+    outline-offset: 1px;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+  ::selection {
+    background: rgb(24 24 27 / 0.14);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d2d2d8;
+    border: 3px solid transparent;
+    border-radius: 8px;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #b9b9c2;
+    background-clip: padding-box;
+    border: 3px solid transparent;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@utility field {
+  @apply w-full rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-[13px] text-ink placeholder:text-ink-3;
+  @apply transition-[border-color,box-shadow] focus:border-accent focus:shadow-[0_0_0_3px_rgb(24_24_27/0.08)];
+  @apply disabled:bg-panel disabled:text-ink-3;
+}
+
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes ma-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ma-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+@keyframes ma-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ma-pulse-dot {
+  50% {
+    opacity: 0.35;
+  }
+}
+.ma-spin {
+  animation: ma-spin 0.8s linear infinite;
+}
+.ma-fade-in {
+  animation: ma-fade-in 0.16s ease-out;
+}
+.ma-pulse {
+  animation: ma-pulse-dot 1.2s ease-in-out infinite;
+}

@@ -1,2 +1,3 @@
 # .eml fixtures carry exact bytes (CRLF, raw GBK): never convert line endings
 *.eml -text
+*.bat text eol=crlf

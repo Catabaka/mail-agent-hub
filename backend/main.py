@@ -34,7 +34,13 @@ ENV_PORT = "MAILAGENT_API_PORT"
 DEFAULT_PORT = 8000
 DEV_PORT = 5173  # 前端开发服务器
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+ENV_FRONTEND_DIST = "MAILAGENT_FRONTEND_DIST"  # 测试/自定义部署：指向另一份前端构建目录
 FRONTEND_DIST = APP_ROOT / "frontend" / "dist"
+
+
+def resolve_frontend_dist() -> Path:
+    override = os.environ.get(ENV_FRONTEND_DIST, "").strip()
+    return Path(override) if override else FRONTEND_DIST
 SHUTDOWN_TIMEOUT = 10
 
 
@@ -177,7 +183,7 @@ def create_app(frontend_dist: Optional[Path] = None) -> FastAPI:
     app.include_router(mail_router)
     app.include_router(agent_router)
 
-    dist = frontend_dist or FRONTEND_DIST
+    dist = frontend_dist or resolve_frontend_dist()
     if (dist / "index.html").is_file():
         app.router.routes.append(_FrontendMount("/", app=_FrontendFiles(directory=dist, html=True), name="frontend"))
     return app
