@@ -241,4 +241,24 @@ describe("渲染开销的不变式", () => {
     await act(async () => root.unmount());
     spy.mockRestore();
   });
+
+  it("I10 即使浏览器 scrollTo 返回 Promise（Chromium/WebView2），切换分类/过滤与卸载邮件列表也不会崩溃", async () => {
+    const origScrollTo = Element.prototype.scrollTo;
+    Element.prototype.scrollTo = vi.fn(() => Promise.resolve()) as unknown as typeof Element.prototype.scrollTo;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(EmailList)));
+      for (const category of ["重要通知", "低优降噪", "求职实习", null] as const) {
+        await act(async () => {
+          useData.setState((s) => ({ filter: { ...s.filter, category } }));
+        });
+      }
+      await act(async () => root.unmount());
+    } finally {
+      Element.prototype.scrollTo = origScrollTo;
+      host.remove();
+    }
+  });
 });

@@ -103,7 +103,9 @@ function ConfigEditor({ onSaved }: { onSaved: () => void }) {
   const [problem, setProblem] = useState<{ error: string; issues: string[] } | null>(null);
   const error = problem?.error ?? config.error;
   const dirty = text !== saved;
-  useEffect(() => setText(saved), [saved]);
+  useEffect(() => {
+    setText(saved);
+  }, [saved]);
 
   const parse = (): McpConfig | null => {
     try {

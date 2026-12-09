@@ -83,8 +83,10 @@ export function EmailList() {
   }, [emails, filter.category]);
   const showNoise = noiseOpen || noise.some((e) => e.id === selectedId);
 
-  // 过滤条件变化后回到列表顶部
-  useEffect(() => listRef.current?.scrollTo({ top: 0 }), [filter.accountId, filter.category, filter.view, filter.q]);
+  // 过滤条件变化后回到列表顶部（必须用语句块：Chromium/WebView2 的 scrollTo 会返回 Promise，不能被当成 effect 清理函数）
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: 0 });
+  }, [filter.accountId, filter.category, filter.view, filter.q]);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || (event.target as HTMLElement).closest("input, textarea")) return;

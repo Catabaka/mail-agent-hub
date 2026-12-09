@@ -118,7 +118,9 @@ function RuleRow({ rule, onChanged }: { rule: Rule; onChanged: () => void }) {
   const removing = useAction<boolean>("删除失败");
   const busy = Boolean(updating.busy || removing.busy);
   const [priority, setPriority] = useState(String(rule.priority));
-  useEffect(() => setPriority(String(rule.priority)), [rule.priority]);
+  useEffect(() => {
+    setPriority(String(rule.priority));
+  }, [rule.priority]);
 
   const patch = async (body: { enabled?: boolean; priority?: number }) => {
     if (await updating.run(async () => (await api.updateRule(rule.id, body), true))) onChanged();
