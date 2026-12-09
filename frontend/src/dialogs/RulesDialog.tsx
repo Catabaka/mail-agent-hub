@@ -1,55 +1,32 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Play, Sparkles, Trash2, Workflow } from "lucide-react";
 import { api, errorMessage } from "../api/client";
 import type { ParsedRule, Rule, RuleCondition, RuleField, RuleOperator, RuleParseResponse } from "../api/types";
-import { cx } from "../lib/cx";
+import { cx } from "../lib/format";
 import { useData } from "../store/data";
-import { report, toast, useUi } from "../store/ui";
-import { Badge, Button, EmptyState, JsonBlock, Modal, Notice, Spinner, Switch } from "../components/ui";
+import { toast, useBusy, useUi } from "../store/ui";
+import { Badge, Button, EmptyState, JsonBlock, Modal, Notice, Spinner, Switch, URGENCY_TEXT, useAction, useLoad } from "../components/ui";
 
-const FIELD_LABEL: Record<RuleField, string> = {
-  from: "发件人",
-  to: "收件人",
-  subject: "主题",
-  body: "正文",
-  attachment_name: "附件名",
-  has_attachment: "是否有附件",
-  account_id: "账号",
-  amount: "金额",
-};
+const FIELD_LABEL: Record<RuleField, string> = { from: "发件人", to: "收件人", subject: "主题", body: "正文", attachment_name: "附件名", has_attachment: "是否有附件", account_id: "账号", amount: "金额" };
 
-const OP_LABEL: Record<RuleOperator, string> = {
-  contains: "包含",
-  not_contains: "不包含",
-  equals: "等于",
-  starts_with: "开头是",
-  ends_with: "结尾是",
-  regex: "匹配正则",
-  gt: "大于",
-  gte: "不小于",
-  lt: "小于",
-  lte: "不大于",
-};
+const OP_LABEL: Record<RuleOperator, string> = { contains: "包含", not_contains: "不包含", equals: "等于", starts_with: "开头是", ends_with: "结尾是", regex: "匹配正则", gt: "大于", gte: "不小于", lt: "小于", lte: "不大于" };
 
-const URGENCY_LABEL = { high: "紧急", medium: "较急", low: "不急" } as const;
+const EXAMPLES = ["主题里带“面试”、发件人含 hr 的邮件，归到求职实习并标为高紧急，帮我建一个日程提醒", "金额超过 500 的账单标为高紧急", "带附件的课程邮件帮我归档"];
 
-const EXAMPLES = [
-  "主题里带“面试”、发件人含 hr 的邮件，归到求职实习并标为高紧急，帮我建一个日程提醒",
-  "金额超过 500 的账单标为高紧急",
-  "带附件的课程邮件帮我归档",
-];
+const { ask, closeDialog } = useUi.getState();
 
-function conditionText(c: RuleCondition): string {
+export function conditionText(c: RuleCondition): string {
   const value = typeof c.value === "boolean" ? (c.value ? "是" : "否") : String(c.value);
   return `${FIELD_LABEL[c.field]} ${OP_LABEL[c.op]} ${c.field === "has_attachment" ? value : `“${value}”`}`;
 }
 
 function RuleSummary({ parsed }: { parsed: ParsedRule }) {
   const { overrides } = parsed;
-  const effects: string[] = [];
-  if (overrides.category) effects.push(`分类 → ${overrides.category}`);
-  if (overrides.urgency) effects.push(`紧急度 → ${URGENCY_LABEL[overrides.urgency]}`);
-  if (overrides.needs_reply !== null) effects.push(overrides.needs_reply ? "标记为需要回复" : "标记为无需回复");
+  const effects = [
+    overrides.category && `分类 → ${overrides.category}`,
+    overrides.urgency && `紧急度 → ${URGENCY_TEXT[overrides.urgency]}`,
+    overrides.needs_reply !== null && (overrides.needs_reply ? "标记为需要回复" : "标记为无需回复"),
+  ].filter((e): e is string => Boolean(e));
   return (
     <div className="space-y-1.5 text-xs">
       <div className="flex flex-wrap items-center gap-1">
@@ -63,15 +40,9 @@ function RuleSummary({ parsed }: { parsed: ParsedRule }) {
       </div>
       <div className="flex flex-wrap items-center gap-1">
         <span className="text-ink-3">则</span>
-        {effects.map((e) => (
-          <Badge key={e} tone="info">
-            {e}
-          </Badge>
-        ))}
+        {effects.map((e) => <Badge key={e} tone="info">{e}</Badge>)}
         {parsed.mcp_actions.map((a, i) => (
-          <Badge key={i} tone="warn" title={a.reason}>
-            提议动作 {a.server}.{a.tool}
-          </Badge>
+          <Badge key={i} tone="warn" title={a.reason}>提议动作 {a.server}.{a.tool}</Badge>
         ))}
       </div>
     </div>
@@ -82,15 +53,16 @@ function Preview({ result, onSaved, onDiscard }: { result: RuleParseResponse; on
   const [name, setName] = useState(result.parsed.name);
   const [editJson, setEditJson] = useState(false);
   const [json, setJson] = useState(() => JSON.stringify(result.parsed, null, 2));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const saving = useAction<boolean>();
+  const llm = result.source === "llm";
 
+  // JSON 模式下展示最后一次可解析的结果
   let shown: ParsedRule = { ...result.parsed, name };
   if (editJson) {
     try {
       shown = JSON.parse(json) as ParsedRule;
     } catch {
-      // 保持上一次可解析的结果展示
+      // 保持原样
     }
   }
 
@@ -100,60 +72,41 @@ function Preview({ result, onSaved, onDiscard }: { result: RuleParseResponse; on
       try {
         parsed = JSON.parse(json) as ParsedRule;
       } catch (e) {
-        return setError(`JSON 格式错误：${errorMessage(e)}`);
+        return saving.reset(`JSON 格式错误：${errorMessage(e)}`);
       }
     }
-    setSaving(true);
-    setError(null);
-    try {
-      await api.createRule({ natural_text: result.natural_text, parsed, enabled: true, priority: 100 });
-      toast.ok("规则已保存。新入库的邮件会自动应用；对现有邮件请点「应用到现有邮件」");
-      onSaved();
-    } catch (e) {
-      setError(errorMessage(e));
-    } finally {
-      setSaving(false);
-    }
+    const ok = await saving.run(async () => (await api.createRule({ natural_text: result.natural_text, parsed, enabled: true, priority: 100 }), true));
+    if (!ok) return;
+    toast.ok("规则已保存。新入库的邮件会自动应用；对现有邮件请点「应用到现有邮件」");
+    onSaved();
   };
 
   return (
     <div className="ma-fade-in space-y-3 rounded-lg border border-line-strong bg-panel p-3.5">
       <div className="flex items-center gap-2">
         <span className="text-[11px] font-medium tracking-wide text-ink-3">解析预览</span>
-        <Badge tone={result.source === "llm" ? "ok" : "warn"} title={result.source === "llm" ? "由大模型解析" : "未配置模型，使用本地模板解析（能力有限）"}>
-          {result.source === "llm" ? "LLM 解析" : "本地规则解析"}
-        </Badge>
+        <Badge tone={llm ? "ok" : "warn"} title={llm ? "由大模型解析" : "未配置模型，使用本地模板解析（能力有限）"}>{llm ? "LLM 解析" : "本地规则解析"}</Badge>
       </div>
       {result.warnings.length > 0 && (
         <Notice tone="warn">
-          <ul className="space-y-0.5">
-            {result.warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
+          <ul className="space-y-0.5">{result.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
         </Notice>
       )}
       <input className="field font-medium" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} aria-label="规则名称" disabled={editJson} />
       <RuleSummary parsed={shown} />
-      {editJson && (
-        <textarea className="field h-56 resize-none whitespace-pre font-mono text-[12px] leading-[1.55]" value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} aria-label="规则 JSON" />
-      )}
+      {editJson && <textarea className="field h-56 resize-none whitespace-pre font-mono text-[12px] leading-[1.55]" value={json} onChange={(e) => setJson(e.target.value)} spellCheck={false} aria-label="规则 JSON" />}
       {!editJson && shown.mcp_actions.length > 0 && (
         <details className="text-xs text-ink-3">
           <summary className="cursor-pointer select-none">查看动作参数（含占位符）</summary>
           <JsonBlock value={shown.mcp_actions} className="mt-1.5 bg-surface" maxHeight={180} />
         </details>
       )}
-      {error && <Notice tone="danger">{error}</Notice>}
+      {saving.error && <Notice tone="danger">{saving.error}</Notice>}
       <div className="flex items-center justify-between">
-        <Button size="sm" variant="ghost" onClick={() => setEditJson((v) => !v)}>
-          {editJson ? "返回可视预览" : "编辑 JSON"}
-        </Button>
+        <Button size="sm" variant="ghost" onClick={() => setEditJson((v) => !v)}>{editJson ? "返回可视预览" : "编辑 JSON"}</Button>
         <div className="flex gap-2">
           <Button onClick={onDiscard}>放弃</Button>
-          <Button variant="primary" busy={saving} onClick={() => void save()}>
-            保存规则
-          </Button>
+          <Button variant="primary" busy={Boolean(saving.busy)} onClick={() => void save()}>保存规则</Button>
         </div>
       </div>
     </div>
@@ -161,36 +114,26 @@ function Preview({ result, onSaved, onDiscard }: { result: RuleParseResponse; on
 }
 
 function RuleRow({ rule, onChanged }: { rule: Rule; onChanged: () => void }) {
-  const ask = useUi((s) => s.ask);
-  const [busy, setBusy] = useState(false);
+  const updating = useAction<boolean>("更新规则失败");
+  const removing = useAction<boolean>("删除失败");
+  const busy = Boolean(updating.busy || removing.busy);
   const [priority, setPriority] = useState(String(rule.priority));
   useEffect(() => setPriority(String(rule.priority)), [rule.priority]);
 
   const patch = async (body: { enabled?: boolean; priority?: number }) => {
-    setBusy(true);
-    try {
-      await api.updateRule(rule.id, body);
-      onChanged();
-    } catch (e) {
-      report(e, "更新规则失败");
-      setPriority(String(rule.priority));
-    } finally {
-      setBusy(false);
-    }
+    if (await updating.run(async () => (await api.updateRule(rule.id, body), true))) onChanged();
+    else setPriority(String(rule.priority));
   };
 
   const remove = async () => {
-    const ok = await ask({ title: `删除规则「${rule.parsed.name}」？`, body: "已由该规则产生的审批记录会保留。", confirmLabel: "删除规则", danger: true });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      await api.deleteRule(rule.id);
-      onChanged();
-    } catch (e) {
-      report(e, "删除失败");
-    } finally {
-      setBusy(false);
-    }
+    if (!(await ask({ title: `删除规则「${rule.parsed.name}」？`, body: "已由该规则产生的审批记录会保留。", confirmLabel: "删除规则", danger: true }))) return;
+    if (await removing.run(async () => (await api.deleteRule(rule.id), true))) onChanged();
+  };
+
+  const commitPriority = () => {
+    const value = Number(priority);
+    if (priority !== "" && value !== rule.priority && value <= 1000) void patch({ priority: value });
+    else setPriority(String(rule.priority));
   };
 
   return (
@@ -202,20 +145,9 @@ function RuleRow({ rule, onChanged }: { rule: Rule; onChanged: () => void }) {
         </div>
         <label className="flex shrink-0 items-center gap-1 text-[11px] text-ink-3" title="数字越小越先执行">
           优先级
-          <input
-            className="field h-6 w-14 px-1.5 py-0 text-center text-xs tabular"
-            inputMode="numeric"
-            value={priority}
-            disabled={busy}
-            onChange={(e) => setPriority(e.target.value.replace(/\D/g, ""))}
-            onBlur={() => {
-              const value = Number(priority);
-              if (priority !== "" && value !== rule.priority && value <= 1000) void patch({ priority: value });
-              else setPriority(String(rule.priority));
-            }}
-          />
+          <input className="field h-6 w-14 px-1.5 py-0 text-center text-xs tabular" inputMode="numeric" value={priority} disabled={busy} onChange={(e) => setPriority(e.target.value.replace(/\D/g, ""))} onBlur={commitPriority} />
         </label>
-        {busy ? <Spinner className="mt-1 text-ink-3" /> : null}
+        {busy && <Spinner className="mt-1 text-ink-3" />}
         <Switch checked={rule.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} label={rule.enabled ? "停用规则" : "启用规则"} />
         <button type="button" aria-label="删除规则" title="删除规则" disabled={busy} onClick={() => void remove()} className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger">
           <Trash2 className="size-3.5" />
@@ -229,84 +161,36 @@ function RuleRow({ rule, onChanged }: { rule: Rule; onChanged: () => void }) {
 }
 
 /** 自然语言自动化规则：一句话 → 解析预览 → 保存；管理已有规则。 */
-export function RulesDialog() {
-  const close = useUi((s) => s.closeDialog);
-  const ask = useUi((s) => s.ask);
-  const refreshAutomation = useData((s) => s.refreshAutomation);
-  const classifyAll = useData((s) => s.classifyAll);
-  const classifying = useUi((s) => s.busy["classify"] === true);
-
-  const [rules, setRules] = useState<Rule[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
+export default function RulesDialog() {
+  const classifying = useBusy("classify");
+  const rules = useLoad(async () => (await api.listRules()).items, []);
+  const parsing = useAction<RuleParseResponse>();
   const [text, setText] = useState("");
-  const [parsing, setParsing] = useState(false);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<RuleParseResponse | null>(null);
+  const list = rules.data;
+  const refreshAutomation = () => void useData.getState().refreshAutomation();
+  const changed = () => (void rules.reload(), refreshAutomation());
 
-  const load = useCallback(async () => {
-    try {
-      setRules((await api.listRules()).items);
-      setListError(null);
-    } catch (e) {
-      setListError(errorMessage(e));
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const changed = () => {
-    void load();
-    void refreshAutomation();
-  };
-
-  const parse = async () => {
+  const parse = () => {
     const natural = text.trim();
-    if (!natural) return;
-    setParsing(true);
-    setParseError(null);
-    setPreview(null);
-    try {
-      setPreview(await api.parseRule({ natural_text: natural }));
-    } catch (e) {
-      setParseError(errorMessage(e));
-    } finally {
-      setParsing(false);
-    }
+    if (natural) void parsing.run(() => api.parseRule({ natural_text: natural }));
   };
 
   const applyAll = async () => {
-    const ok = await ask({
-      title: "把规则应用到现有邮件？",
-      body: "将对当前范围内的全部邮件重新分类（含手动修改过的），分类时命中的规则会覆盖结果并生成待审批动作。",
-      confirmLabel: "重新分类并应用",
-    });
-    if (ok) {
-      close();
-      await classifyAll(true);
-    }
+    const ok = await ask({ title: "把规则应用到现有邮件？", body: "将对当前范围内的全部邮件重新分类（含手动修改过的），分类时命中的规则会覆盖结果并生成待审批动作。", confirmLabel: "重新分类并应用" });
+    if (!ok) return;
+    closeDialog();
+    await useData.getState().classifyAll(true);
   };
 
   return (
-    <Modal
-      title="自然语言规则"
-      subtitle="用一句话描述自动化：命中条件时覆盖分类 / 紧急度，并提议 MCP 动作（动作仍需你审批）。"
-      width={720}
-      onClose={() => {
-        void refreshAutomation();
-        close();
-      }}
-    >
+    <Modal title="自然语言规则" subtitle="用一句话描述自动化：命中条件时覆盖分类 / 紧急度，并提议 MCP 动作（动作仍需你审批）。" width={720} onClose={() => (refreshAutomation(), closeDialog())}>
       <div className="space-y-5">
         <div className="space-y-2">
           <textarea
             className="field min-h-16 resize-none leading-relaxed"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") void parse();
-            }}
+            onKeyDown={(e) => (e.ctrlKey || e.metaKey) && e.key === "Enter" && parse()}
             maxLength={500}
             placeholder="例如：主题含“面试”的邮件标为高紧急，并帮我建日程提醒"
             aria-label="自然语言规则描述"
@@ -321,40 +205,22 @@ export function RulesDialog() {
                 </button>
               ))}
             </div>
-            <Button variant="primary" busy={parsing} disabled={!text.trim()} icon={<Sparkles className="size-3.5" />} onClick={() => void parse()} title="Ctrl+Enter">
-              解析预览
-            </Button>
+            <Button variant="primary" busy={Boolean(parsing.busy)} disabled={!text.trim()} icon={<Sparkles className="size-3.5" />} onClick={parse} title="Ctrl+Enter">解析预览</Button>
           </div>
-          {parseError && <Notice tone="danger">{parseError}</Notice>}
+          {parsing.error && <Notice tone="danger">{parsing.error}</Notice>}
         </div>
 
-        {preview && (
-          <Preview
-            result={preview}
-            onDiscard={() => setPreview(null)}
-            onSaved={() => {
-              setPreview(null);
-              setText("");
-              changed();
-            }}
-          />
-        )}
+        {parsing.value && <Preview result={parsing.value} onDiscard={() => parsing.reset()} onSaved={() => (parsing.reset(), setText(""), changed())} />}
 
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-medium tracking-wide text-ink-3">已有规则{rules ? `（${rules.length}）` : ""}</h3>
-            {rules && rules.length > 0 && (
-              <Button size="sm" busy={classifying} icon={<Play className="size-3.5" />} onClick={() => void applyAll()}>
-                应用到现有邮件
-              </Button>
-            )}
+            <h3 className="text-[11px] font-medium tracking-wide text-ink-3">已有规则{list ? `（${list.length}）` : ""}</h3>
+            {list && list.length > 0 && <Button size="sm" busy={classifying} icon={<Play className="size-3.5" />} onClick={() => void applyAll()}>应用到现有邮件</Button>}
           </div>
-          {listError && <Notice tone="danger">{listError}</Notice>}
-          {!rules && !listError && <Spinner className="m-2 text-ink-3" />}
-          {rules && rules.length === 0 && <EmptyState icon={<Workflow className="size-6" />} title="还没有规则" hint="在上方用一句话描述，解析后保存即可。" />}
-          {rules?.map((rule) => (
-            <RuleRow key={rule.id} rule={rule} onChanged={changed} />
-          ))}
+          {rules.error && <Notice tone="danger">{rules.error}</Notice>}
+          {!list && !rules.error && <Spinner className="m-2 text-ink-3" />}
+          {list && list.length === 0 && <EmptyState icon={<Workflow className="size-6" />} title="还没有规则" hint="在上方用一句话描述，解析后保存即可。" />}
+          {list?.map((rule) => <RuleRow key={rule.id} rule={rule} onChanged={changed} />)}
         </div>
       </div>
     </Modal>

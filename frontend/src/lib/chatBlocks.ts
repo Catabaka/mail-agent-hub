@@ -16,73 +16,57 @@ export type Block =
     }
   | { kind: "error"; error: ErrorBody };
 
-/** 把事件流归并成可渲染的块：相邻 thinking/text 增量拼接；tool_call 与结果、审批按 call_id 合并。 */
-export function buildBlocks(events: readonly AgentEvent[]): Block[] {
-  const blocks: Block[] = [];
-  const tools = new Map<string, Extract<Block, { kind: "tool" }>>();
-  for (const event of events) {
-    switch (event.type) {
-      case "thinking": {
-        const last = blocks[blocks.length - 1];
-        if (last?.kind === "thinking") last.text += event.delta;
-        else blocks.push({ kind: "thinking", text: event.delta });
-        break;
-      }
-      case "text": {
-        const last = blocks[blocks.length - 1];
-        if (last?.kind === "text") last.text += event.delta;
-        else blocks.push({ kind: "text", text: event.delta });
-        break;
-      }
-      case "tool_call": {
-        const block: Extract<Block, { kind: "tool" }> = {
-          kind: "tool",
-          callId: event.call_id,
-          server: event.server,
-          tool: event.tool,
-          args: event.arguments,
-          requiresApproval: event.requires_approval,
-          result: null,
-          approval: null,
-        };
-        tools.set(event.call_id, block);
-        blocks.push(block);
-        break;
-      }
-      case "tool_result": {
-        const block = tools.get(event.call_id);
-        if (block) block.result = { ok: event.ok, payload: event.result, error: event.error };
-        break;
-      }
-      case "approval_required": {
-        const block = tools.get(event.call_id);
-        if (block) block.approval = event.approval;
-        else
-          blocks.push({
-            kind: "tool",
-            callId: event.call_id,
-            server: event.approval.server,
-            tool: event.approval.tool,
-            args: event.approval.arguments,
-            requiresApproval: true,
-            result: null,
-            approval: event.approval,
-          });
-        break;
-      }
-      case "error":
-        blocks.push({ kind: "error", error: event.error });
-        break;
-      default:
-        break; // session / done 不画
-    }
-  }
-  return blocks;
-}
-
 export type ToolBlock = Extract<Block, { kind: "tool" }>;
 export type StepBlock = Extract<Block, { kind: "thinking" }> | ToolBlock;
 export type DisplayBlock = Exclude<Block, { kind: "thinking" }> | { kind: "steps"; items: StepBlock[] };
+
+const lastCall = (blocks: Block[], callId: string) => blocks.findLastIndex((b) => b.kind === "tool" && b.callId === callId);
+
+/**
+ * 把一个事件并进块列表（原地修改 out，但从不修改已有的块对象，只整体替换）：
+ * 相邻 thinking/text 增量拼接；tool_call 与结果、审批按 call_id 合并；session / done 不画。
+ */
+function apply(out: Block[], event: AgentEvent): void {
+  const last = out[out.length - 1];
+  switch (event.type) {
+    case "thinking":
+    case "text":
+      if (last?.kind === event.type) out[out.length - 1] = { kind: event.type, text: last.text + event.delta };
+      else out.push({ kind: event.type, text: event.delta });
+      return;
+    case "tool_call":
+      out.push({ kind: "tool", callId: event.call_id, server: event.server, tool: event.tool, args: event.arguments, requiresApproval: event.requires_approval, result: null, approval: null });
+      return;
+    case "tool_result": {
+      const i = lastCall(out, event.call_id);
+      if (i >= 0) out[i] = { ...(out[i] as ToolBlock), result: { ok: event.ok, payload: event.result, error: event.error } };
+      return;
+    }
+    case "approval_required": {
+      const i = lastCall(out, event.call_id);
+      const { server, tool, arguments: args } = event.approval;
+      if (i >= 0) out[i] = { ...(out[i] as ToolBlock), approval: event.approval };
+      else out.push({ kind: "tool", callId: event.call_id, server, tool, args, requiresApproval: true, result: null, approval: event.approval });
+      return;
+    }
+    case "error":
+      out.push({ kind: "error", error: event.error });
+  }
+}
+
+/** 把事件流归并成可渲染的块。 */
+export function buildBlocks(events: readonly AgentEvent[]): Block[] {
+  const out: Block[] = [];
+  for (const event of events) apply(out, event);
+  return out;
+}
+
+/** 流式增量版：返回新数组，未受影响的块保持同一引用（React.memo 可据此跳过重渲染）。buildBlocks(e) ≡ e.reduce(appendBlock, [])。 */
+export function appendBlock(blocks: readonly Block[], event: AgentEvent): Block[] {
+  const out = blocks.slice();
+  apply(out, event);
+  return out;
+}
 
 /**
  * 展示用：把连续的「思考 + 工具调用」收成一组（默认折叠成一条摘要），
@@ -91,14 +75,10 @@ export type DisplayBlock = Exclude<Block, { kind: "thinking" }> | { kind: "steps
 export function groupSteps(blocks: readonly Block[]): DisplayBlock[] {
   const out: DisplayBlock[] = [];
   for (const block of blocks) {
-    const isStep = block.kind === "thinking" || (block.kind === "tool" && !block.approval);
-    if (!isStep) {
-      out.push(block as DisplayBlock);
-      continue;
-    }
     const last = out[out.length - 1];
-    if (last?.kind === "steps") last.items.push(block as StepBlock);
-    else out.push({ kind: "steps", items: [block as StepBlock] });
+    if (block.kind !== "thinking" && !(block.kind === "tool" && !block.approval)) out.push(block as DisplayBlock);
+    else if (last?.kind === "steps") last.items.push(block);
+    else out.push({ kind: "steps", items: [block] });
   }
   return out;
 }
@@ -124,13 +104,5 @@ export function summarizeSteps(items: readonly StepBlock[]): StepsSummary {
 }
 
 export function finishReasonOf(events: readonly AgentEvent[]): FinishReason | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event?.type === "done") return event.finish_reason;
-  }
-  return null;
-}
-
-export function lastSeq(events: readonly AgentEvent[]): number {
-  return events.length ? Math.max(...events.map((e) => e.seq)) : -1;
+  return events.findLast((e): e is Extract<AgentEvent, { type: "done" }> => e.type === "done")?.finish_reason ?? null;
 }

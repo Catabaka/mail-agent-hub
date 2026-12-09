@@ -14,26 +14,8 @@ export type AIStatus = "pending" | "done" | "failed";
 export type AISource = "llm" | "heuristic" | "fixture" | "manual";
 export type ParseSource = "llm" | "heuristic";
 export type LLMConfigSource = "env" | "file" | "none";
-export type RuleField =
-  | "from"
-  | "to"
-  | "subject"
-  | "body"
-  | "attachment_name"
-  | "has_attachment"
-  | "account_id"
-  | "amount";
-export type RuleOperator =
-  | "contains"
-  | "not_contains"
-  | "equals"
-  | "starts_with"
-  | "ends_with"
-  | "regex"
-  | "gt"
-  | "gte"
-  | "lt"
-  | "lte";
+export type RuleField = "from" | "to" | "subject" | "body" | "attachment_name" | "has_attachment" | "account_id" | "amount";
+export type RuleOperator = "contains" | "not_contains" | "equals" | "starts_with" | "ends_with" | "regex" | "gt" | "gte" | "lt" | "lte";
 export type ConditionLogic = "all" | "any";
 export type ChatRole = "user" | "assistant";
 export type FinishReason = "stop" | "awaiting_approval" | "max_steps" | "error";
@@ -43,36 +25,10 @@ export type ApprovalStatus = "pending" | "approved" | "rejected" | "executed" | 
 export type ApprovalOrigin = "agent" | "rule" | "manual";
 
 export type ErrorCode =
-  | "VALIDATION_ERROR"
-  | "FORBIDDEN_ORIGIN"
-  | "NOT_FOUND"
-  | "METHOD_NOT_ALLOWED"
-  | "ACCOUNT_NOT_FOUND"
-  | "ACCOUNT_ALREADY_EXISTS"
-  | "IMAP_AUTH_FAILED"
-  | "IMAP_CONNECTION_FAILED"
-  | "SYNC_ALREADY_RUNNING"
-  | "DEMO_ACCOUNT_NOT_SYNCABLE"
-  | "WORKSPACE_IS_DEMO"
-  | "DEMO_FIXTURES_MISSING"
-  | "EMAIL_NOT_FOUND"
-  | "EMAIL_NOT_CLASSIFIED"
-  | "ATTACHMENT_NOT_FOUND"
-  | "DRAFT_NOT_FOUND"
-  | "DRAFT_ALREADY_SENT"
-  | "MAIL_SEND_FAILED"
-  | "RULE_NOT_FOUND"
-  | "RULE_PARSE_FAILED"
-  | "LLM_NOT_CONFIGURED"
-  | "LLM_REQUEST_FAILED"
-  | "SESSION_NOT_FOUND"
-  | "MCP_CONFIG_INVALID"
-  | "MCP_SERVER_NOT_FOUND"
-  | "MCP_TOOL_NOT_FOUND"
-  | "MCP_SERVER_UNAVAILABLE"
-  | "APPROVAL_NOT_FOUND"
-  | "APPROVAL_INVALID_STATE"
-  | "INTERNAL_ERROR";
+  | "VALIDATION_ERROR" | "FORBIDDEN_ORIGIN" | "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "ACCOUNT_NOT_FOUND" | "ACCOUNT_ALREADY_EXISTS" | "IMAP_AUTH_FAILED" | "IMAP_CONNECTION_FAILED"
+  | "SYNC_ALREADY_RUNNING" | "DEMO_ACCOUNT_NOT_SYNCABLE" | "WORKSPACE_IS_DEMO" | "DEMO_FIXTURES_MISSING" | "EMAIL_NOT_FOUND" | "EMAIL_NOT_CLASSIFIED" | "ATTACHMENT_NOT_FOUND"
+  | "DRAFT_NOT_FOUND" | "DRAFT_ALREADY_SENT" | "MAIL_SEND_FAILED" | "RULE_NOT_FOUND" | "RULE_PARSE_FAILED" | "LLM_NOT_CONFIGURED" | "LLM_REQUEST_FAILED" | "SESSION_NOT_FOUND"
+  | "MCP_CONFIG_INVALID" | "MCP_SERVER_NOT_FOUND" | "MCP_TOOL_NOT_FOUND" | "MCP_SERVER_UNAVAILABLE" | "APPROVAL_NOT_FOUND" | "APPROVAL_INVALID_STATE" | "INTERNAL_ERROR";
 
 /** 前端自己产生的错误码（网络不通、响应不是契约格式等）。 */
 export type ClientErrorCode = "NETWORK_ERROR" | "BAD_RESPONSE" | "ABORTED";
@@ -562,26 +518,9 @@ export interface DoneEvent extends AgentEventBase {
   finish_reason: FinishReason;
 }
 
-export type AgentEvent =
-  | SessionEvent
-  | ThinkingEvent
-  | ToolCallEvent
-  | ToolResultEvent
-  | ApprovalRequiredEvent
-  | TextEvent
-  | ErrorEvent
-  | DoneEvent;
+export type AgentEvent = SessionEvent | ThinkingEvent | ToolCallEvent | ToolResultEvent | ApprovalRequiredEvent | TextEvent | ErrorEvent | DoneEvent;
 
-export const AGENT_EVENT_TYPES = [
-  "session",
-  "thinking",
-  "tool_call",
-  "tool_result",
-  "approval_required",
-  "text",
-  "error",
-  "done",
-] as const;
+export const AGENT_EVENT_TYPES = ["session", "thinking", "tool_call", "tool_result", "approval_required", "text", "error", "done"] as const;
 
 export interface ChatSession {
   id: string;

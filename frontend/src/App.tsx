@@ -1,65 +1,50 @@
-import { useEffect } from "react";
-import type { ReactNode } from "react";
+import { Suspense, lazy, useEffect, useRef } from "react";
+import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
-import { cx } from "./lib/cx";
+import { KEYBOARD_STEP, LIMITS, maxWidthFor } from "./lib/layout";
+import type { ColumnKey } from "./lib/layout";
+import { cx } from "./lib/format";
 import { useChat } from "./store/chat";
 import { useData } from "./store/data";
-import { useColumns, useLayout } from "./store/layout";
+import { resizeTo, useColumns, useLayout } from "./store/layout";
 import { useUi } from "./store/ui";
-import { Resizer } from "./components/Resizer";
-import { AccountDialog } from "./dialogs/AccountDialog";
-import { LlmDialog } from "./dialogs/LlmDialog";
-import { McpDialog } from "./dialogs/McpDialog";
-import { RulesDialog } from "./dialogs/RulesDialog";
 import { EmailDetail } from "./components/EmailDetail";
 import { EmailList } from "./components/EmailList";
-import { RightPanel } from "./components/RightPanel";
+import { RightPanel } from "./components/AgentPanel";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { ConfirmHost, ToastHost } from "./components/ui";
 
+// 配置弹窗按需加载：首屏不必下载它们的代码
+const DIALOGS = {
+  mcp: lazy(() => import("./dialogs/McpDialog")),
+  rules: lazy(() => import("./dialogs/RulesDialog")),
+  llm: lazy(() => import("./dialogs/LlmDialog")),
+  account: lazy(() => import("./dialogs/AccountDialog")),
+};
+
 function useBootstrap() {
-  const init = useData((s) => s.init);
-  const refreshHealth = useData((s) => s.refreshHealth);
-  const refreshApprovals = useData((s) => s.refreshApprovals);
   const epoch = useData((s) => s.epoch);
-  const loadSessions = useChat((s) => s.loadSessions);
-  const resetChat = useChat((s) => s.reset);
-
   useEffect(() => {
-    void init().then(loadSessions);
-  }, [init, loadSessions]);
-
-  // 工作区切换 / 演示重置后清空对话
-  useEffect(() => {
-    if (epoch > 0) resetChat();
-  }, [epoch, resetChat]);
-
-  // 心跳与审批轮询（规则在后台同步时也会产生待审批动作）
-  useEffect(() => {
+    void useData.getState().init().then(useChat.getState().loadSessions);
+    // 心跳与审批轮询（规则在后台同步时也会产生待审批动作）
     const timer = window.setInterval(() => {
       if (document.hidden) return;
-      void refreshHealth();
-      void refreshApprovals();
+      void useData.getState().refreshHealth();
+      void useData.getState().refreshApprovals();
     }, 6000);
     return () => window.clearInterval(timer);
-  }, [refreshHealth, refreshApprovals]);
+  }, []);
+  // 工作区切换 / 演示重置后清空对话
+  useEffect(() => {
+    if (epoch > 0) useChat.getState().reset();
+  }, [epoch]);
 }
 
 function ActiveDialog() {
-  const dialog = useUi((s) => s.dialog);
-  switch (dialog) {
-    case "mcp":
-      return <McpDialog />;
-    case "rules":
-      return <RulesDialog />;
-    case "llm":
-      return <LlmDialog />;
-    case "account":
-      return <AccountDialog />;
-    default:
-      return null;
-  }
+  const name = useUi((s) => s.dialog);
+  const Dialog = name ? DIALOGS[name] : null;
+  return Dialog && <Suspense fallback={null}><Dialog /></Suspense>;
 }
 
 function ProgressBar() {
@@ -72,16 +57,86 @@ function ProgressBar() {
   );
 }
 
-/** 一栏的外壳：外层负责宽度与折叠动画，内层保持展开时的宽度，这样折叠过程中内容不会被反复重排。 */
-function Pane({ name, shown, full, collapsed, dragging, children }: { name: string; shown: number; full: number; collapsed: boolean; dragging: boolean; children: ReactNode }) {
+/**
+ * 两栏之间的分隔条：拖拽调宽，双击（或 Home 键）恢复默认，方向键微调（Shift 加速）。
+ * `grow` 表示向右拖是让哪一侧变宽：left = 它左边那一栏（左栏、邮件列表），right = 它右边那一栏（Agent 栏）。
+ */
+function Resizer({ column, grow, label }: { column: ColumnKey; grow: "left" | "right"; label: string }) {
+  const { widths, collapsed, viewport } = useColumns();
+  const rawWidths = useLayout((s) => s.widths);
+  const dragging = useLayout((s) => s.dragging);
+  const { setWidth, commit, reset, setDragging } = useLayout.getState();
+  const drag = useRef<{ x: number; width: number; frame: number } | null>(null);
+  const sign = grow === "left" ? 1 : -1;
+  const current = widths[column];
+
+  const end = (event: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    cancelAnimationFrame(drag.current.frame);
+    drag.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    document.body.classList.remove("ma-resizing");
+    setDragging(false);
+    commit();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Home") reset(column);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      setWidth(column, resizeTo(column, current + (event.shiftKey ? KEYBOARD_STEP * 4 : KEYBOARD_STEP) * (event.key === "ArrowRight" ? 1 : -1) * sign));
+      commit();
+    } else return;
+    event.preventDefault();
+  };
+
   return (
     <div
-      data-pane={name}
-      style={{ width: shown }}
-      className={cx("relative min-h-0 shrink-0 overflow-hidden", !dragging && "transition-[width] duration-150 ease-out")}
-      aria-hidden={collapsed || undefined}
-      inert={collapsed || undefined}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={current}
+      aria-valuemin={LIMITS[column].min}
+      aria-valuemax={maxWidthFor(column, { widths: rawWidths, collapsed }, viewport)}
+      tabIndex={0}
+      title={`${label}（拖动调整，双击恢复默认）`}
+      className="group relative z-20 w-0 shrink-0 cursor-col-resize outline-none"
+      onPointerDown={(event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        drag.current = { x: event.clientX, width: current, frame: 0 };
+        document.body.classList.add("ma-resizing");
+        setDragging(true);
+      }}
+      onPointerMove={(event) => {
+        const state = drag.current;
+        if (!state) return;
+        const x = event.clientX;
+        cancelAnimationFrame(state.frame);
+        state.frame = requestAnimationFrame(() => setWidth(column, resizeTo(column, state.width + sign * (x - state.x))));
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => reset(column)}
+      onKeyDown={onKeyDown}
     >
+      {/* 命中区比可见线宽，悬停 / 聚焦 / 拖拽时显示一条强调线 */}
+      <span
+        aria-hidden
+        className={cx(
+          "absolute inset-y-0 -left-[3px] w-[7px] transition-colors after:absolute after:inset-y-0 after:left-[2px] after:w-[3px] after:rounded-full after:transition-colors",
+          dragging ? "after:bg-accent/60" : "group-hover:after:bg-ink-3/40 group-focus-visible:after:bg-accent/60",
+        )}
+      />
+    </div>
+  );
+}
+
+/** 一栏的外壳：外层负责宽度与折叠动画，内层保持展开时的宽度，这样折叠过程中内容不会被反复重排。 */
+function Pane({ name, shown, full, collapsed = false, children }: { name: ColumnKey; shown: number; full: number; collapsed?: boolean; children: ReactNode }) {
+  const dragging = useLayout((s) => s.dragging);
+  return (
+    <div data-pane={name} style={{ width: shown }} className={cx("relative min-h-0 shrink-0 overflow-hidden", !dragging && "transition-[width] duration-150 ease-out")} aria-hidden={collapsed || undefined} inert={collapsed || undefined}>
       <div style={{ width: full }} className="h-full [&>*]:h-full">
         {children}
       </div>
@@ -91,14 +146,13 @@ function Pane({ name, shown, full, collapsed, dragging, children }: { name: stri
 
 function Columns() {
   const { widths, shown, collapsed } = useColumns();
-  const dragging = useLayout((s) => s.dragging);
   return (
     <main className="flex min-h-0 flex-1">
-      <Pane name="left" shown={shown.left} full={widths.left} collapsed={collapsed.left} dragging={dragging}>
+      <Pane name="left" shown={shown.left} full={widths.left} collapsed={collapsed.left}>
         <Sidebar />
       </Pane>
       {!collapsed.left && <Resizer column="left" grow="left" label="调整左栏宽度" />}
-      <Pane name="list" shown={shown.list} full={widths.list} collapsed={false} dragging={dragging}>
+      <Pane name="list" shown={shown.list} full={widths.list}>
         <EmailList />
       </Pane>
       <Resizer column="list" grow="left" label="调整邮件列表宽度" />
@@ -106,7 +160,7 @@ function Columns() {
         <EmailDetail />
       </div>
       {!collapsed.right && <Resizer column="right" grow="right" label="调整 Agent 栏宽度" />}
-      <Pane name="right" shown={shown.right} full={widths.right} collapsed={collapsed.right} dragging={dragging}>
+      <Pane name="right" shown={shown.right} full={widths.right} collapsed={collapsed.right}>
         <RightPanel />
       </Pane>
     </main>
@@ -116,7 +170,6 @@ function Columns() {
 export function App() {
   useBootstrap();
   const online = useData((s) => s.online);
-
   return (
     <div className="flex h-full flex-col bg-canvas">
       <ProgressBar />

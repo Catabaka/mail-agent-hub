@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { create } from "zustand";
-import { DEFAULT_PREFS, LIMITS, COLLAPSED_BAR, fitWidths, resizeColumn, sanitizePrefs } from "../lib/layout";
+import { COLLAPSED_BAR, DEFAULT_PREFS, LIMITS, fitWidths, resizeColumn, sanitizePrefs } from "../lib/layout";
 import type { ColumnKey, Prefs } from "../lib/layout";
 
 // 这是前端唯一使用 localStorage 的地方，只存分栏宽度与折叠状态（纯数字和布尔值）；
@@ -16,9 +16,9 @@ function load(): Prefs {
   }
 }
 
-function save(prefs: Prefs): void {
+function save({ widths, collapsed }: Prefs): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ widths: prefs.widths, collapsed: prefs.collapsed }));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ widths, collapsed }));
   } catch {
     /* 存不了就算了，本次会话内仍然有效 */
   }
@@ -50,20 +50,18 @@ export const useLayout = create<LayoutState>((set, get) => ({
   setDragging: (dragging) => set({ dragging }),
 }));
 
-function subscribeViewport(callback: () => void): () => void {
+const subscribeViewport = (callback: () => void) => {
   window.addEventListener("resize", callback);
   return () => window.removeEventListener("resize", callback);
-}
+};
 
-export function useViewportWidth(): number {
-  return useSyncExternalStore(subscribeViewport, () => window.innerWidth, () => 1440);
-}
+export const useViewportWidth = (): number => useSyncExternalStore(subscribeViewport, () => window.innerWidth, () => 1440);
 
 export interface Columns {
   /** 各栏展开时的实际宽度（已按窗口宽度收缩） */
   widths: Record<ColumnKey, number>;
   collapsed: { left: boolean; right: boolean };
-  /** 各栏当前占据的宽度：折叠的左栏为 0，TopBar 另用 leftBar */
+  /** 各栏当前占据的宽度：折叠的栏为 0，TopBar 另用 leftBar */
   shown: Record<ColumnKey, number>;
   leftBar: number;
   viewport: number;
