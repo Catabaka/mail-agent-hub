@@ -5,25 +5,17 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from backend.db.util import from_db_time, new_id, to_db_time, utcnow
+from backend.db.util import new_id, to_db_time, utcnow
 from backend.schemas import ApiError, ErrorCode, ParsedRule, Rule
 
-
 def _to_model(row: sqlite3.Row) -> Rule:
-    return Rule(
-        id=row["id"],
-        natural_text=row["natural_text"],
-        parsed=ParsedRule.model_validate_json(row["parsed_json"]),
-        enabled=bool(row["enabled"]),
-        priority=row["priority"],
-        created_at=from_db_time(row["created_at"]),
-        updated_at=from_db_time(row["updated_at"]),
-    )
-
+    fields = dict(row)
+    fields["parsed"] = ParsedRule.model_validate_json(fields.pop("parsed_json"))
+    fields["enabled"] = bool(fields["enabled"])
+    return Rule.model_validate(fields)
 
 def _not_found(rule_id: str) -> ApiError:
     return ApiError(ErrorCode.RULE_NOT_FOUND, "规则不存在", {"rule_id": rule_id})
-
 
 def create_rule(
     conn: sqlite3.Connection,
@@ -43,19 +35,16 @@ def create_rule(
     )
     return get_rule(conn, rule_id)
 
-
 def get_rule(conn: sqlite3.Connection, rule_id: str) -> Rule:
     row = conn.execute("SELECT * FROM rules WHERE id = ?", (rule_id,)).fetchone()
     if row is None:
         raise _not_found(rule_id)
     return _to_model(row)
 
-
 def list_rules(conn: sqlite3.Connection, *, enabled_only: bool = False) -> list[Rule]:
     """按执行顺序返回（SPEC §6.3）。"""
     where = " WHERE enabled = 1" if enabled_only else ""
     return [_to_model(r) for r in conn.execute(f"SELECT * FROM rules{where} ORDER BY priority, created_at, rowid")]
-
 
 def update_rule(
     conn: sqlite3.Connection,
@@ -76,7 +65,6 @@ def update_rule(
     if cursor.rowcount == 0:
         raise _not_found(rule_id)
     return get_rule(conn, rule_id)
-
 
 def delete_rule(conn: sqlite3.Connection, rule_id: str) -> None:
     if conn.execute("DELETE FROM rules WHERE id = ?", (rule_id,)).rowcount == 0:

@@ -7,43 +7,20 @@ from typing import Optional, Sequence
 
 from pydantic import TypeAdapter
 
-from backend.db.util import from_db_time, new_id, to_db_time, utcnow
+from backend.db.util import new_id, to_db_time, utcnow
 from backend.schemas import (
-    AgentEvent,
-    ApiError,
-    ChatMessage,
-    ChatRole,
-    ChatSession,
-    ChatSessionDetail,
-    ErrorCode,
+    AgentEvent, ApiError, ChatMessage, ChatRole, ChatSession, ChatSessionDetail, ErrorCode,
 )
 
 _EVENTS = TypeAdapter(list[AgentEvent])
 
-
-def _session(row: sqlite3.Row) -> ChatSession:
-    return ChatSession(
-        id=row["id"],
-        title=row["title"],
-        created_at=from_db_time(row["created_at"]),
-        updated_at=from_db_time(row["updated_at"]),
-    )
-
-
 def _message(row: sqlite3.Row) -> ChatMessage:
-    return ChatMessage(
-        id=row["id"],
-        session_id=row["session_id"],
-        role=row["role"],
-        content=row["content"],
-        events=_EVENTS.validate_json(row["events_json"]),
-        created_at=from_db_time(row["created_at"]),
-    )
-
+    fields = dict(row)
+    fields["events"] = _EVENTS.validate_json(fields.pop("events_json"))
+    return ChatMessage.model_validate(fields)
 
 def _not_found(session_id: str) -> ApiError:
     return ApiError(ErrorCode.SESSION_NOT_FOUND, "会话不存在", {"session_id": session_id})
-
 
 def create_session(conn: sqlite3.Connection, title: str, session_id: Optional[str] = None) -> ChatSession:
     session_id = session_id or new_id("ses")
@@ -54,17 +31,16 @@ def create_session(conn: sqlite3.Connection, title: str, session_id: Optional[st
     )
     return get_session(conn, session_id)
 
-
 def get_session(conn: sqlite3.Connection, session_id: str) -> ChatSession:
     row = conn.execute("SELECT * FROM chat_sessions WHERE id = ?", (session_id,)).fetchone()
     if row is None:
         raise _not_found(session_id)
-    return _session(row)
-
+    return ChatSession.model_validate(dict(row))
 
 def list_sessions(conn: sqlite3.Connection) -> list[ChatSession]:
-    return [_session(r) for r in conn.execute("SELECT * FROM chat_sessions ORDER BY updated_at DESC, rowid DESC")]
-
+    return [ChatSession.model_validate(dict(row)) for row in conn.execute(
+        "SELECT * FROM chat_sessions ORDER BY updated_at DESC, rowid DESC"
+    )]
 
 def get_session_detail(conn: sqlite3.Connection, session_id: str) -> ChatSessionDetail:
     session = get_session(conn, session_id)
@@ -72,7 +48,6 @@ def get_session_detail(conn: sqlite3.Connection, session_id: str) -> ChatSession
         "SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
     ).fetchall()
     return ChatSessionDetail(**session.model_dump(), messages=[_message(r) for r in rows])
-
 
 def add_message(
     conn: sqlite3.Connection,
@@ -92,13 +67,6 @@ def add_message(
     )
     conn.execute("UPDATE chat_sessions SET updated_at = ? WHERE id = ?", (now, session_id))
     return _message(conn.execute("SELECT * FROM chat_messages WHERE id = ?", (message_id,)).fetchone())
-
-
-def rename_session(conn: sqlite3.Connection, session_id: str, title: str) -> ChatSession:
-    get_session(conn, session_id)
-    conn.execute("UPDATE chat_sessions SET title = ? WHERE id = ?", (title, session_id))
-    return get_session(conn, session_id)
-
 
 def delete_session(conn: sqlite3.Connection, session_id: str) -> None:
     if conn.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,)).rowcount == 0:

@@ -20,6 +20,7 @@ from mcp.server.fastmcp import FastMCP
 
 from backend.schemas import Category
 from mcp_servers import _common as common
+from mcp_servers._filesystem import atomic_write
 
 UNCATEGORIZED = "未分类"
 SUMMARY_SUFFIX = ".summary.md"
@@ -28,14 +29,12 @@ _META_SUFFIX = " -->"
 
 mcp = FastMCP("file_archiver", log_level="WARNING")
 
-
 def _archived_name(date: str, filename: str) -> str:
     name = f"{date}_{common.safe_filename(filename, default='attachment')}"
     # ".summary.md" 留给摘要文件，避免附件冒充或覆盖摘要
     if name.lower().endswith(SUMMARY_SUFFIX):
         name = name[: -len(SUMMARY_SUFFIX)] + ".attachment.md"
     return name
-
 
 def _place(directory: Path, name: str, content: bytes) -> Path:
     """写入归档文件。同名且内容相同则复用；内容不同则编号，绝不覆盖。"""
@@ -47,22 +46,19 @@ def _place(directory: Path, name: str, content: bytes) -> Path:
                 handle.write(content)
             return candidate
         except FileExistsError:
-            if candidate.is_file() and candidate.read_bytes() == content:
+            if not common.is_link(candidate) and candidate.is_file() and candidate.read_bytes() == content:
                 return candidate
     raise ValueError(f"同名文件过多: {name}")
-
 
 def _inline(text: str) -> str:
     """不可信内容放进 Markdown 行内时转义。"""
     return re.sub(r"([\\`*_\[\]<>#|!])", r"\\\1", re.sub(r"\s+", " ", text)).strip()
-
 
 def _fenced(text: str) -> str:
     """放进代码块：邮件内容里的链接、图片、HTML 都不会被渲染。"""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
     return f"{fence}text\n{text}\n{fence}"
-
 
 def _summary_markdown(
     row: sqlite3.Row, category: str, date: str, files: list[dict[str, Any]], excerpts: list[tuple[str, str]]
@@ -99,7 +95,6 @@ def _summary_markdown(
     lines += ["", "## 正文摘录", "", _fenced(row["body_text"][:1000]), ""]
     return "\n".join(lines)
 
-
 @mcp.tool()
 def archive_attachments(email_id: str, category: Optional[Category] = None) -> dict[str, Any]:
     """把指定邮件的附件按“分类/日期_文件名”归档到本地目录，并生成摘要 Markdown。
@@ -134,17 +129,14 @@ def archive_attachments(email_id: str, category: Optional[Category] = None) -> d
             excerpts.append((target.name, item["extracted_text"]))
 
     subject = common.safe_filename(row["subject"].replace(".", "_"), default="邮件", max_length=40)
-    summary = common.ensure_inside(
-        directory, directory / f"{date}_{subject}__{common.safe_filename(email_id)}{SUMMARY_SUFFIX}"
-    )
-    summary.write_text(_summary_markdown(row, chosen, date, files, excerpts), encoding="utf-8")
+    summary = directory / f"{date}_{subject}__{common.safe_filename(email_id)}{SUMMARY_SUFFIX}"
+    atomic_write(summary, _summary_markdown(row, chosen, date, files, excerpts).encode("utf-8"))
     return {
         "email_id": email_id,
         "directory": str(directory),
         "files": [{k: f[k] for k in ("attachment_id", "filename", "path")} for f in files],
         "summary_path": str(summary),
     }
-
 
 def _read_meta(path: Path) -> Optional[dict[str, Any]]:
     try:
@@ -157,15 +149,17 @@ def _read_meta(path: Path) -> Optional[dict[str, Any]]:
     except (OSError, ValueError):
         return None
 
-
 @mcp.tool()
 def list_archive(
     category: Optional[str] = None, date_from: Optional[dt.date] = None, date_to: Optional[dt.date] = None
 ) -> dict[str, Any]:
     """列出已归档的附件，可按分类和邮件日期范围（YYYY-MM-DD，含两端）过滤。"""
-    root = common.workspace_dir() / "archive"
+    workspace = common.workspace_dir()
+    root = common.ensure_inside(workspace, workspace / "archive")
     found: list[dict[str, Any]] = []
     for summary in sorted(root.glob(f"*/*{SUMMARY_SUFFIX}")) if root.is_dir() else []:
+        if common.is_link(summary) or common.is_link(summary.parent):
+            continue
         meta = _read_meta(summary)
         if meta is None or (category and summary.parent.name != category):
             continue
@@ -175,7 +169,7 @@ def list_archive(
                 continue
             for item in meta["files"]:
                 path = summary.parent / Path(item["filename"]).name
-                if path.is_file():
+                if not common.is_link(path) and path.is_file():
                     found.append(
                         {
                             "category": summary.parent.name,
@@ -188,7 +182,6 @@ def list_archive(
         except (KeyError, TypeError, ValueError):
             continue
     return {"files": found}
-
 
 if __name__ == "__main__":
     mcp.run("stdio")

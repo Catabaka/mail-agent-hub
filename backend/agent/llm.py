@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 import openai
 from pydantic import SecretStr
+from mcp_servers._filesystem import atomic_write
 
 from backend.db import data_dir, dpapi
 from backend.schemas import ApiError, ErrorCode, LLMConfigSource, LLMModel, LLMSettings, LLMSettingsUpdate, LLMTestResult
@@ -43,7 +44,6 @@ _settings_lock = threading.Lock()
 
 T = TypeVar("T")
 
-
 class LLMError(Exception):
     """调用 LLM 失败。消息可展示给用户，不包含凭证。"""
 
@@ -52,9 +52,7 @@ class LLMError(Exception):
         self.fatal = fatal  # 鉴权或地址错误：同一批次内再试也没有意义
         self.unreachable = unreachable  # 连不上或超时
 
-
-# --- 配置 -------------------------------------------------------------------
-
+# 配置
 
 @dataclass(frozen=True)
 class LLMConfig:
@@ -79,10 +77,8 @@ class LLMConfig:
             send_attachment_text=self.send_attachment_text,
         )
 
-
 def settings_path() -> Path:
     return data_dir() / "settings.json"
-
 
 def _read_document() -> dict[str, Any]:
     try:
@@ -94,18 +90,13 @@ def _read_document() -> dict[str, Any]:
         return {}
     return document if isinstance(document, dict) else {}
 
-
 def _write_document(document: dict[str, Any]) -> None:
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
-
+    atomic_write(path, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 def _encrypt(secret: str) -> str:
     return base64.b64encode(dpapi.protect(secret)).decode("ascii")
-
 
 def _decrypt(blob: str) -> Optional[str]:
     try:
@@ -113,7 +104,6 @@ def _decrypt(blob: str) -> Optional[str]:
     except (OSError, ValueError, RuntimeError):
         logger.warning("无法解密已保存的 LLM API Key，请在设置中重新填写")
         return None
-
 
 def _file_section() -> dict[str, Any]:
     with _settings_lock:
@@ -128,10 +118,8 @@ def _file_section() -> dict[str, Any]:
             _write_document(document)
         return dict(section)
 
-
 def _text(value: Any) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
-
 
 def _timeout() -> float:
     try:
@@ -139,7 +127,6 @@ def _timeout() -> float:
     except ValueError:
         return DEFAULT_TIMEOUT
     return value if value > 0 else DEFAULT_TIMEOUT
-
 
 def load_config() -> LLMConfig:
     section = _file_section()
@@ -165,7 +152,6 @@ def load_config() -> LLMConfig:
         timeout=_timeout(),
     )
 
-
 def update_settings(update: LLMSettingsUpdate) -> LLMSettings:
     """整体替换；api_key 为 None 表示保留，空字符串表示清除。"""
     with _settings_lock:
@@ -187,26 +173,21 @@ def update_settings(update: LLMSettingsUpdate) -> LLMSettings:
         _write_document(document)
     return load_config().public()
 
-
-# --- 调用 -------------------------------------------------------------------
-
+# 调用
 
 def is_loopback_url(url: str) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return host in _LOOPBACK or host.endswith(".localhost")
 
-
-# --- 可用模型列表 -------------------------------------------------------------
+# 可用模型列表
 
 MODELS_TIMEOUT = 15.0
 MAX_MODELS_BYTES = 4 * 1024 * 1024
 MAX_MODELS = 1000
 _CHAT_PATH = re.compile(r"/chat/completions/?$", re.I)
 
-
 def _endpoint(url: str) -> str:
     return _CHAT_PATH.sub("", url.strip()).rstrip("/")
-
 
 def resolve_probe_credentials(base_url: Optional[str], api_key: Optional[SecretStr]) -> tuple[str, str]:
     """决定用哪个地址和 Key 去查模型列表。
@@ -229,8 +210,12 @@ def resolve_probe_credentials(base_url: Optional[str], api_key: Optional[SecretS
         return url, ""
     raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "请先填写 API Key")
 
+def redact(text: str, *secrets: Optional[str]) -> str:
+    for secret in sorted({value for value in secrets if value}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
 
-def _model_entries(payload: Any) -> list[LLMModel]:
+def _model_entries(payload: Any, api_key: str = "") -> list[LLMModel]:
     items = payload
     if isinstance(payload, dict):
         items = payload.get("data")
@@ -244,13 +229,13 @@ def _model_entries(payload: Any) -> list[LLMModel]:
         if isinstance(item, dict):
             raw_id = next((item[k] for k in ("id", "model", "name") if isinstance(item.get(k), str)), None)
             owner = item.get("owned_by") if isinstance(item.get("owned_by"), str) else None
-        model_id = (raw_id or "").strip()
+        model_id = redact(raw_id or "", api_key).strip()
+        owner = redact(owner or "", api_key).strip()
         if model_id and len(model_id) <= 200 and model_id not in models:
-            models[model_id] = LLMModel(id=model_id, owned_by=(owner or "").strip()[:100] or None)
+            models[model_id] = LLMModel(id=model_id, owned_by=owner[:100] or None)
         if len(models) >= MAX_MODELS:
             break
     return sorted(models.values(), key=lambda m: (m.id.lower(), m.id))
-
 
 def list_models(base_url: str, api_key: str, *, timeout: float = MODELS_TIMEOUT) -> list[LLMModel]:
     """GET {base_url}/models，兼容 OpenAI 协议及常见变体（data / models / 纯数组）。
@@ -263,7 +248,7 @@ def list_models(base_url: str, api_key: str, *, timeout: float = MODELS_TIMEOUT)
         headers["Authorization"] = f"Bearer {api_key}"
 
     def failure(message: str) -> ApiError:
-        return ApiError(ErrorCode.LLM_REQUEST_FAILED, message.replace(api_key, "***") if api_key else message)
+        return ApiError(ErrorCode.LLM_REQUEST_FAILED, redact(message, api_key))
 
     try:
         with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=not is_loopback_url(url)) as client:
@@ -288,16 +273,15 @@ def list_models(base_url: str, api_key: str, *, timeout: float = MODELS_TIMEOUT)
     if 300 <= status < 400:
         raise failure(f"服务返回了重定向（HTTP {status}），请检查 Base URL 是否填写完整")
     if status >= 400:
-        detail = " ".join(bytes(body[:400]).decode("utf-8", "replace").split())
+        detail = " ".join(redact(body.decode("utf-8", "replace"), api_key).split())
         raise failure(f"服务返回 HTTP {status}" + (f": {detail[:160]}" if detail else ""))
     try:
         payload = json.loads(bytes(body).decode("utf-8-sig"))
     except ValueError:
         raise failure("返回的内容不是 JSON，请检查 Base URL 是否填到 /v1 为止") from None
-    return _model_entries(payload)
+    return _model_entries(payload, api_key)
 
-
-# --- 工具调用检测 -------------------------------------------------------------
+# 工具调用检测
 # 有些中转端点 / 模型会直接忽略 tools 参数（只当聊天回复），Agent 就读不到邮件。
 # 这里用一个假工具发一次最小请求，看模型会不会真的发起调用。
 
@@ -321,14 +305,14 @@ _TEST_MESSAGES = [
     {"role": "user", "content": "帮我整理一下所有邮件，并把重要的概括一下"},
 ]
 
-
 def _probe_tool_call(client: openai.OpenAI, model: str, tool_choice: Optional[str]) -> tuple[bool, str]:
     """流式请求一次；看到工具调用就立刻收手。返回 (是否调用了工具, 模型说的话)。"""
     request: dict[str, Any] = {"model": model, "messages": _TEST_MESSAGES, "tools": [_TEST_TOOL], "stream": True}
     if tool_choice:
         request["tool_choice"] = tool_choice
     stream = client.chat.completions.create(**request)
-    called, text = False, ""
+    names: dict[int, str] = {}
+    text = ""
     try:
         for chunk in stream:
             if not chunk.choices:
@@ -336,22 +320,19 @@ def _probe_tool_call(client: openai.OpenAI, model: str, tool_choice: Optional[st
             choice = chunk.choices[0]
             delta = choice.delta
             if delta is not None:
-                if any(part.function and part.function.name for part in delta.tool_calls or []):
-                    called = True
-                    break
+                for part in delta.tool_calls or []:
+                    if part.function and part.function.name:
+                        names[part.index] = names.get(part.index, "") + part.function.name
                 text += delta.content or ""
             if choice.finish_reason or len(text) >= _TEST_TEXT_LIMIT:
                 break
     finally:
         stream.close()
-    return called, text
-
+    return _TEST_TOOL["function"]["name"] in names.values(), text
 
 def test_tool_calling(base_url: str, api_key: str, model: str, *, timeout: float = TEST_TIMEOUT) -> LLMTestResult:
     config = LLMConfig(base_url=base_url, model=model, api_key=api_key or "EMPTY", timeout=timeout)
-    options: dict[str, Any] = {"base_url": base_url, "api_key": config.api_key, "timeout": timeout, "max_retries": 0}
-    if is_loopback_url(base_url):  # 本机端点不走系统代理
-        options["http_client"] = openai.DefaultHttpxClient(trust_env=False)
+    options = _client_options(config)
     started = time.monotonic()
     try:
         with openai.OpenAI(**options) as client:
@@ -361,10 +342,10 @@ def test_tool_calling(base_url: str, api_key: str, model: str, *, timeout: float
                 called, text = _probe_tool_call(client, model, None)
     except openai.OpenAIError as exc:
         message = str(_translate(exc, config)[0])
-        raise ApiError(ErrorCode.LLM_REQUEST_FAILED, message.replace(api_key, "***") if api_key else message) from None
+        raise ApiError(ErrorCode.LLM_REQUEST_FAILED, redact(message, api_key)) from None
     except Exception as exc:  # 流中途断开等传输层错误
         raise ApiError(ErrorCode.LLM_REQUEST_FAILED, f"LLM 响应中断: {type(exc).__name__}") from None
-    excerpt = " ".join(text.split())[:TEST_EXCERPT]
+    excerpt = " ".join(redact(text, api_key).split())[:TEST_EXCERPT]
     return LLMTestResult(
         model=model,
         tool_calls_supported=called,
@@ -372,12 +353,14 @@ def test_tool_calling(base_url: str, api_key: str, model: str, *, timeout: float
         reply_excerpt=None if called else (excerpt or None),
     )
 
-
-def _client_options(config: LLMConfig) -> dict[str, Any]:
+def _client_options(config: LLMConfig, *, asynchronous: bool = False) -> dict[str, Any]:
     if not config.configured:
         raise LLMError("尚未配置 LLM", fatal=True)
-    return {"base_url": config.base_url, "api_key": config.api_key, "timeout": config.timeout, "max_retries": 0}
-
+    options = dict(base_url=config.base_url, api_key=config.api_key, timeout=config.timeout, max_retries=0)
+    if is_loopback_url(config.base_url or ""):
+        factory = openai.DefaultAsyncHttpxClient if asynchronous else openai.DefaultHttpxClient
+        options["http_client"] = factory(trust_env=False)
+    return options
 
 def _translate(exc: Exception, config: LLMConfig) -> tuple[LLMError, bool]:
     """返回 (对外错误, 是否值得重试)。"""
@@ -389,23 +372,23 @@ def _translate(exc: Exception, config: LLMConfig) -> tuple[LLMError, bool]:
         status = exc.status_code
         if status in (401, 403):
             return LLMError(f"LLM 鉴权失败（HTTP {status}），请检查 API Key", fatal=True), False
-        detail = " ".join(str(exc.message).split())
-        if config.api_key:
-            detail = detail.replace(config.api_key, "***")
+        detail = " ".join(redact(str(exc.message), config.api_key).split())
         error = LLMError(f"LLM 返回 HTTP {status}: {detail[:200]}", fatal=status == 404)
         return error, status in (408, 409, 429) or status >= 500
     return LLMError(f"LLM 调用失败: {type(exc).__name__}"), False
 
+def _retry_delay(exc: openai.OpenAIError, config: LLMConfig, failures: int) -> float:
+    error, retryable = _translate(exc, config)
+    if not retryable or failures >= MAX_ATTEMPTS:
+        raise error from None
+    return RETRY_DELAYS[min(failures - 1, len(RETRY_DELAYS) - 1)]
 
 class LLMClient:
     """同步客户端，供分类与规则解析使用。可在多线程间共享。"""
 
     def __init__(self, config: LLMConfig, *, sleep: Callable[[float], None] = time.sleep):
-        options = _client_options(config)
-        if is_loopback_url(config.base_url or ""):  # 本机端点不走系统代理
-            options["http_client"] = openai.DefaultHttpxClient(trust_env=False)
         self.config = config
-        self._client = openai.OpenAI(**options)
+        self._client = openai.OpenAI(**_client_options(config))
         self._sleep = sleep
 
     def close(self) -> None:
@@ -426,32 +409,34 @@ class LLMClient:
             try:
                 response = self._client.chat.completions.create(model=self.config.model, messages=messages, **extras)
                 break
-            except openai.BadRequestError as exc:
-                if not extras:
-                    raise _translate(exc, self.config)[0] from None
-                extras = {}  # 部分端点或模型不接受 response_format / temperature
             except openai.OpenAIError as exc:
-                error, retryable = _translate(exc, self.config)
+                if extras and isinstance(exc, openai.BadRequestError):
+                    extras.clear()  # 部分端点或模型不接受 response_format / temperature
+                    continue
                 attempt += 1
-                if not retryable or attempt >= MAX_ATTEMPTS:
-                    raise error from None
-                self._sleep(RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)])
+                self._sleep(_retry_delay(exc, self.config, attempt))
         choices = getattr(response, "choices", None)
         if not choices or not choices[0].message or not choices[0].message.content:
             raise LLMError("LLM 返回了空内容")
-        return choices[0].message.content
+        return redact(choices[0].message.content, self.config.api_key)
 
-
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+_THINK_BLOCK = re.compile(r"^\s*<think>.*?</think>", re.S | re.I)
 _CODE_FENCE = re.compile(r"```(?:json|JSON)?[ \t]*\n?(.*?)```", re.S)
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
-
 def parse_json_object(text: str) -> dict[str, Any]:
     """从模型输出中取出 JSON 对象：容忍推理块、代码围栏、前后说明文字与尾逗号。"""
-    cleaned = _THINK_BLOCK.sub("", text or "")
-    if "</think>" in cleaned:
-        cleaned = cleaned.rsplit("</think>", 1)[1]
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        pass
+    else:
+        if isinstance(parsed, dict):
+            return parsed
+    cleaned = _THINK_BLOCK.sub("", text, count=1)
+    prefix = cleaned.split("{", 1)[0]
+    if "</think>" in prefix:
+        cleaned = cleaned.split("</think>", 1)[1]
     candidates = [match.group(1) for match in _CODE_FENCE.finditer(cleaned)] + [cleaned]
     variants = [v for c in candidates for v in (c, _TRAILING_COMMA.sub(r"\1", c))]
     decoder = json.JSONDecoder(strict=False)
@@ -467,13 +452,17 @@ def parse_json_object(text: str) -> dict[str, Any]:
                     return value
     raise ValueError("输出中没有可解析的 JSON 对象")
 
-
 def _problem(exc: Exception) -> str:
     errors = getattr(exc, "errors", None)
     if callable(errors):  # pydantic：只报位置和原因，不回显内容
         return "; ".join(f"{'.'.join(map(str, e['loc'])) or '对象'}: {e['msg']}" for e in errors()[:6])
     return str(exc)[:300]
 
+def prompt_messages(system: str, payload: dict[str, Any], *, indent: Optional[int] = None) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=indent)},
+    ]
 
 def complete_structured(client: LLMClient, messages: list[dict[str, Any]], parse: Callable[[dict[str, Any]], T]) -> T:
     """要求模型返回 JSON 对象并用 ``parse`` 校验；校验失败时带着原因重试 1 次。"""
@@ -491,15 +480,12 @@ def complete_structured(client: LLMClient, messages: list[dict[str, Any]], parse
             ]
     raise LLMError(f"LLM 输出无法通过校验: {problem}")
 
-
-# --- 流式对话 ----------------------------------------------------------------
-
+# 流式对话
 
 @dataclass
 class Delta:
     kind: str  # "text" | "thinking"
     text: str
-
 
 @dataclass
 class ToolRequest:
@@ -507,12 +493,17 @@ class ToolRequest:
     name: str
     arguments: str
 
-
 @dataclass
 class Completion:
     text: str
     tool_calls: list[ToolRequest]
 
+def _split_token_prefix(text: str, token: str) -> tuple[str, str]:
+    """Hold the longest suffix that could complete a token in the next chunk."""
+    for size in range(min(len(text), len(token) - 1), 0, -1):
+        if token.startswith(text[-size:]):
+            return text[:-size], text[-size:]
+    return text, ""
 
 class _ThinkSplitter:
     """部分端点把推理过程用 <think> 标签混在正文里，这里拆成 thinking 片段。"""
@@ -527,36 +518,38 @@ class _ThinkSplitter:
         while True:
             tag = "</think>" if self._inside else "<think>"
             kind = "thinking" if self._inside else "text"
-            index = self._buffer.find(tag)
-            if index >= 0:
-                if index:
-                    out.append(Delta(kind, self._buffer[:index]))
-                self._buffer = self._buffer[index + len(tag) :]
-                self._inside = not self._inside
-                continue
-            held = next(
-                (n for n in range(min(len(tag) - 1, len(self._buffer)), 0, -1) if tag.startswith(self._buffer[-n:])), 0
-            )
-            ready = self._buffer[: len(self._buffer) - held]
+            ready, found, rest = self._buffer.partition(tag)
+            if not found:
+                ready, rest = _split_token_prefix(ready, tag)
+            self._buffer = rest
             if ready:
                 out.append(Delta(kind, ready))
-                self._buffer = self._buffer[len(ready) :]
-            return out
+            if not found:
+                return out
+            self._inside = not self._inside
 
     def flush(self) -> list[Delta]:
         rest, self._buffer = self._buffer, ""
         return [Delta("thinking" if self._inside else "text", rest)] if rest else []
 
+@dataclass
+class _StreamRedactor:
+    secret: str = field(repr=False)
+    pending: str = field(default="", repr=False)
+
+    def feed(self, value: str, *, final: bool = False) -> str:
+        if not self.secret:
+            return value
+        parts = (self.pending + value).split(self.secret)
+        parts[-1], self.pending = (parts[-1], "") if final else _split_token_prefix(parts[-1], self.secret)
+        return "***".join(parts)
 
 class AsyncLLM:
     """流式客户端，供内置 Agent 使用。"""
 
     def __init__(self, config: LLMConfig):
-        options = _client_options(config)
-        if is_loopback_url(config.base_url or ""):
-            options["http_client"] = openai.DefaultAsyncHttpxClient(trust_env=False)
         self.config = config
-        self._client = openai.AsyncOpenAI(**options)
+        self._client = openai.AsyncOpenAI(**_client_options(config, asynchronous=True))
 
     async def close(self) -> None:
         await self._client.close()
@@ -570,16 +563,12 @@ class AsyncLLM:
         while True:
             try:
                 return await self._client.chat.completions.create(**request, **extras)
-            except openai.BadRequestError as exc:
-                if not extras:
-                    raise _translate(exc, self.config)[0] from None
-                extras = {}
             except openai.OpenAIError as exc:
-                error, retryable = _translate(exc, self.config)
+                if extras and isinstance(exc, openai.BadRequestError):
+                    extras.clear()
+                    continue
                 attempt += 1
-                if not retryable or attempt >= MAX_ATTEMPTS:
-                    raise error from None
-                await asyncio.sleep(RETRY_DELAYS[min(attempt - 1, len(RETRY_DELAYS) - 1)])
+                await asyncio.sleep(_retry_delay(exc, self.config, attempt))
 
     async def stream(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
@@ -587,6 +576,9 @@ class AsyncLLM:
         """依次产出增量片段，最后产出一个 ``Completion``。开始输出后出错不再重试。"""
         stream = await self._open(messages, tools)
         splitter = _ThinkSplitter()
+        key = self.config.api_key or ""
+        content_redactor = _StreamRedactor(key)
+        reasoning_redactor = _StreamRedactor(key)
         text: list[str] = []
         calls: dict[int, dict[str, str]] = {}
         received = False
@@ -607,27 +599,33 @@ class AsyncLLM:
                     extra = delta.model_extra or {}
                     reasoning = extra.get("reasoning_content") or extra.get("reasoning")
                     if isinstance(reasoning, str) and reasoning:
-                        yield Delta("thinking", reasoning)
+                        ready = reasoning_redactor.feed(reasoning)
+                        if ready:
+                            yield Delta("thinking", ready)
                     if delta.content:
-                        for item in collect(splitter.feed(delta.content)):
+                        for item in collect(splitter.feed(content_redactor.feed(delta.content))):
                             yield item
                     for part in delta.tool_calls or []:
                         index = part.index if part.index is not None else len(calls)
                         call = calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
                         call["id"] = part.id or call["id"]
                         if part.function:
-                            call["name"] = part.function.name or call["name"]
+                            call["name"] += part.function.name or ""
                             call["arguments"] += part.function.arguments or ""
         except openai.OpenAIError as exc:
             raise _translate(exc, self.config)[0] from None
         except Exception as exc:  # 流中途断开等传输层错误
             raise LLMError(f"LLM 响应中断: {type(exc).__name__}") from None
-        for item in collect(splitter.flush()):
+        tail = reasoning_redactor.feed("", final=True)
+        if tail:
+            yield Delta("thinking", tail)
+        for item in collect(splitter.feed(content_redactor.feed("", final=True)) + splitter.flush()):
             yield item
         if not received:
             raise LLMError("LLM 返回了空响应")
         requests = [
-            ToolRequest(id=c["id"] or f"call_{index}", name=c["name"], arguments=c["arguments"])
+            ToolRequest(id=redact(c["id"], key) or f"call_{index}",
+                        name=redact(c["name"], key), arguments=redact(c["arguments"], key))
             for index, c in sorted(calls.items())
             if c["name"]
         ]

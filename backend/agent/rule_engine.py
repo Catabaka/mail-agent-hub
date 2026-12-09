@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
@@ -10,26 +9,13 @@ from typing import Any, Iterable, Optional
 from backend.agent import llm
 from backend.agent.mailview import MailView, format_address
 from backend.schemas import (
-    AIExtraction,
-    ApiError,
-    Category,
-    ErrorCode,
-    McpActionSuggestion,
-    ParsedRule,
-    ParseSource,
-    Rule,
-    RuleCondition,
-    RuleField,
-    RuleOperator,
-    RuleParseResponse,
-    Urgency,
+    AIExtraction, ApiError, Category, ErrorCode, McpActionSuggestion, ParsedRule, ParseSource, Rule,
+    RuleCondition, RuleField, RuleOperator, RuleParseResponse, Urgency,
 )
 
 REGEX_TEXT_LIMIT = 50_000
 
-
-# --- 匹配与执行 ---------------------------------------------------------------
-
+# 匹配与执行
 
 def _text_matches(op: RuleOperator, target: str, expected: str) -> bool:
     if op == RuleOperator.REGEX:
@@ -42,7 +28,6 @@ def _text_matches(op: RuleOperator, target: str, expected: str) -> bool:
     if op == RuleOperator.ENDS_WITH:
         return target.endswith(expected)
     return expected in target
-
 
 def match_condition(condition: RuleCondition, mail: MailView, extraction: AIExtraction) -> bool:
     field, op, value = condition.field, condition.op, condition.value
@@ -59,30 +44,29 @@ def match_condition(condition: RuleCondition, mail: MailView, extraction: AIExtr
             RuleOperator.LT: actual < value,
             RuleOperator.LTE: actual <= value,
         }[op]
-    targets = {
-        RuleField.FROM: [format_address(mail.sender)],
-        RuleField.TO: [format_address(a) for a in mail.to],
-        RuleField.SUBJECT: [mail.subject],
-        RuleField.BODY: [mail.body_text],
-        RuleField.ATTACHMENT_NAME: list(mail.attachment_names),
-        RuleField.ACCOUNT_ID: [mail.account_id],
-    }[field]
+    if field == RuleField.FROM:
+        targets = (format_address(mail.sender),)
+    elif field == RuleField.TO:
+        targets = (format_address(address) for address in mail.to)
+    elif field == RuleField.ATTACHMENT_NAME:
+        targets = mail.attachment_names
+    else:
+        targets = (getattr(mail, field.value if field != RuleField.BODY else "body_text"),)
+    expected = str(value)
     if op == RuleOperator.NOT_CONTAINS:  # 多值字段：所有值都不包含
-        return all(str(value).casefold() not in t.casefold() for t in targets)
-    return any(_text_matches(op, t, str(value)) for t in targets)
-
+        needle = expected.casefold()
+        return all(needle not in target.casefold() for target in targets)
+    return any(_text_matches(op, target, expected) for target in targets)
 
 def matches(rule: ParsedRule, mail: MailView, extraction: AIExtraction) -> bool:
     combine = all if rule.conditions.logic.value == "all" else any
     return combine(match_condition(c, mail, extraction) for c in rule.conditions.items)
-
 
 @dataclass
 class RuleOutcome:
     extraction: AIExtraction
     matched_rule_ids: list[str]
     actions: list[tuple[Rule, McpActionSuggestion]]
-
 
 def apply_rules(rules: Iterable[Rule], mail: MailView, extraction: AIExtraction) -> RuleOutcome:
     """``rules`` 须已按执行顺序排列。覆盖项逐字段先到先得，动作累加。"""
@@ -93,21 +77,17 @@ def apply_rules(rules: Iterable[Rule], mail: MailView, extraction: AIExtraction)
         if not rule.enabled or not matches(rule.parsed, mail, extraction):
             continue
         matched.append(rule.id)
-        for key, value in rule.parsed.overrides.model_dump(exclude_none=True).items():
+        for key, value in rule.parsed.overrides.model_dump(mode="python", exclude_none=True).items():
             overrides.setdefault(key, value)
         actions.extend((rule, action) for action in rule.parsed.mcp_actions)
-    data = {**extraction.model_dump(), **overrides}
-    if overrides.get("category") == Category.LOW_PRIORITY and "urgency" not in overrides:
-        data["urgency"] = Urgency.LOW
-    return RuleOutcome(AIExtraction.model_validate(data), matched, actions)
-
+    if overrides.get("category") == Category.LOW_PRIORITY:
+        overrides.setdefault("urgency", Urgency.LOW)
+    return RuleOutcome(extraction.model_copy(update=overrides), matched, actions)
 
 _PLACEHOLDER = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
 
-
 class _Unresolved(Exception):
     pass
-
 
 def placeholder_values(mail: MailView, extraction: AIExtraction) -> dict[str, Any]:
     return {
@@ -123,7 +103,6 @@ def placeholder_values(mail: MailView, extraction: AIExtraction) -> dict[str, An
         "ai.ddl": extraction.ddl.astimezone().isoformat() if extraction.ddl else None,
         "ai.amount": extraction.amount.value if extraction.amount else None,
     }
-
 
 def expand_arguments(arguments: dict[str, Any], values: dict[str, Any]) -> Optional[dict[str, Any]]:
     """展开占位符（只展开一次）。任一占位符为空或未知时返回 None，该动作应跳过。"""
@@ -150,9 +129,7 @@ def expand_arguments(arguments: dict[str, Any], values: dict[str, Any]) -> Optio
     except _Unresolved:
         return None
 
-
-# --- 解析：可用工具 -------------------------------------------------------------
-
+# 解析：可用工具
 
 @dataclass(frozen=True)
 class ToolInfo:
@@ -160,7 +137,6 @@ class ToolInfo:
     tool: str
     parameters: str = ""
     description: str = ""
-
 
 # SPEC §8.3 的内置工具；Server 尚未连接时解析器仍可引用
 CONTRACT_TOOLS = (
@@ -174,14 +150,12 @@ CONTRACT_TOOLS = (
     ToolInfo("mail_tools", "draft_reply", "email_id, body?, tone?", "生成回复内容（不保存）"),
 )
 
-
 def merge_tools(connected: Iterable[ToolInfo]) -> list[ToolInfo]:
     merged = {(t.server, t.tool): t for t in CONTRACT_TOOLS}
     merged.update({(t.server, t.tool): t for t in connected})
     return list(merged.values())
 
-
-# --- 解析：LLM ----------------------------------------------------------------
+# 解析：LLM
 
 PARSE_PROMPT = """你把用户用自然语言写的邮件处理规则转换为 JSON。只输出一个 JSON 对象：
 {"parsed": {"name": "不超过 20 字的规则名",
@@ -207,7 +181,6 @@ overrides 和 mcp_actions 至少要有一项。mcp_actions 只能引用下面列
 可用工具：
 """
 
-
 def _coerce_conditions(conditions: Any) -> Any:
     if not isinstance(conditions, dict) or not isinstance(conditions.get("items"), list):
         return conditions
@@ -221,7 +194,6 @@ def _coerce_conditions(conditions: Any) -> Any:
                 item = {**item, "value": text.lower() == "true"}
         items.append(item)
     return {**conditions, "items": items}
-
 
 def _validate_llm_rule(data: dict[str, Any], natural_text: str, tools: list[ToolInfo]):
     warnings = [str(w)[:200] for w in data.get("warnings") or [] if str(w).strip()]
@@ -242,27 +214,20 @@ def _validate_llm_rule(data: dict[str, Any], natural_text: str, tools: list[Tool
     if not isinstance(overrides, dict):
         raise ValueError("overrides 必须是对象")
     parsed = ParsedRule.model_validate(
-        {
-            "name": " ".join(str(body.get("name") or natural_text).split())[:60],
-            "conditions": _coerce_conditions(body.get("conditions")),
-            "overrides": {k: overrides.get(k) for k in ("category", "urgency", "needs_reply")},
-            "mcp_actions": actions[:5],
-        }
+        dict(name=" ".join(str(body.get("name") or natural_text).split())[:60],
+             conditions=_coerce_conditions(body.get("conditions")),
+             overrides={k: overrides.get(k) for k in ("category", "urgency", "needs_reply")},
+             mcp_actions=actions[:5])
     )
     return parsed, warnings
 
-
 def _parse_with_llm(natural_text: str, config: llm.LLMConfig, tools: list[ToolInfo]):
     catalog = "\n".join(f"- {t.server}.{t.tool}({t.parameters})：{t.description}" for t in tools)
-    messages = [
-        {"role": "system", "content": PARSE_PROMPT + catalog},
-        {"role": "user", "content": json.dumps({"规则描述": natural_text}, ensure_ascii=False)},
-    ]
+    messages = llm.prompt_messages(PARSE_PROMPT + catalog, {"规则描述": natural_text})
     with llm.LLMClient(config) as client:
         return llm.complete_structured(client, messages, lambda data: _validate_llm_rule(data, natural_text, tools))
 
-
-# --- 解析：本地关键词 ----------------------------------------------------------
+# 解析：本地关键词
 
 _VALUE = (
     r"\s*(?:[“\"'「『](?P<quoted>[^”\"'」』]{1,60})[”\"'」』]"
@@ -282,23 +247,23 @@ _GENERIC_KEYWORD = re.compile(
     r"|(?:^|的|把|将)(?P<word>(?:(?!的|附件)[一-鿿]){2,6}?)(?:类|相关的?)?邮件"
 )
 _GENERIC_STOPWORDS = ("这类", "这种", "所有", "此类", "收到", "一封", "任何", "新的", "我的")
-_AMOUNT = re.compile(r"金额\s*(超过|大于|高于|多于|不低于|至少|达到|低于|小于|少于|不超过|至多|等于)\s*[¥￥]?\s*(\d+(?:\.\d+)?)")
 _AMOUNT_OPS = {
     "超过": RuleOperator.GT, "大于": RuleOperator.GT, "高于": RuleOperator.GT, "多于": RuleOperator.GT,
     "不低于": RuleOperator.GTE, "至少": RuleOperator.GTE, "达到": RuleOperator.GTE,
     "低于": RuleOperator.LT, "小于": RuleOperator.LT, "少于": RuleOperator.LT,
     "不超过": RuleOperator.LTE, "至多": RuleOperator.LTE, "等于": RuleOperator.EQUALS,
 }
-_CATEGORY_TARGET = re.compile(
-    r"(?:归(?:到|为|类到|类为|入)|分(?:到|为|类到|类为)|标(?:记)?(?:为|成)|算作|视为|当作|当成|当|列为|设为)\s*[“\"「]?"
-    r"(求职实习|学业科研|账单发票|重要通知|低优降噪|求职|实习|学业|科研|账单|发票|重要|噪音|垃圾|广告|低优)"
-)
+_AMOUNT = re.compile(rf"金额\s*({'|'.join(_AMOUNT_OPS)})\s*[¥￥]?\s*(\d+(?:\.\d+)?)")
 _CATEGORY_ALIASES = {
     "求职": Category.JOB, "实习": Category.JOB, "学业": Category.ACADEMIC, "科研": Category.ACADEMIC,
     "账单": Category.BILLING, "发票": Category.BILLING, "重要": Category.IMPORTANT,
     "噪音": Category.LOW_PRIORITY, "垃圾": Category.LOW_PRIORITY, "广告": Category.LOW_PRIORITY,
     "低优": Category.LOW_PRIORITY,
 }
+_CATEGORY_TARGET = re.compile(
+    r"(?:归(?:到|为|类到|类为|入)|分(?:到|为|类到|类为)|标(?:记)?(?:为|成)|算作|视为|当作|当成|当|列为|设为)\s*[“\"「]?"
+    + "(" + "|".join([*(category.value for category in Category), *_CATEGORY_ALIASES]) + ")"
+)
 _URGENCY_PATTERNS = (  # 先判断否定与低
     (Urgency.LOW, re.compile(r"不紧急|低紧急|紧急度?(?:设)?(?:为|成)?低|低优先级")),
     (Urgency.MEDIUM, re.compile(r"中(?:等)?紧急|紧急度?(?:设)?(?:为|成)?中")),
@@ -309,7 +274,6 @@ _NEEDS_REPLY = re.compile(r"(?:需要|记得|要|提醒我)回复|待回复")
 _CALENDAR = re.compile(r"(?:建|创建|加|添加|生成|设置?)(?:一?[个条])?(?:日程|日历|提醒)|日程提醒|(?:加|写)(?:到|入|进)(?:日程|日历)")
 _ARCHIVE = re.compile(r"归档|存档|保存附件")
 _FORBIDDEN = re.compile(r"自动回复|自动发|发送|回信|转发|删除")
-
 
 def heuristic_parse(natural_text: str) -> tuple[Optional[ParsedRule], list[str]]:
     text = natural_text.strip()
@@ -365,15 +329,11 @@ def heuristic_parse(natural_text: str) -> tuple[Optional[ParsedRule], list[str]]
     logic = "any" if len(conditions) > 1 and re.search(r"或者|或(?!许)|任一|任意一", text) else "all"
     name = " ".join(text.split())
     parsed = ParsedRule.model_validate(
-        {
-            "name": name if len(name) <= 24 else name[:23] + "…",
-            "conditions": {"logic": logic, "items": conditions[:10]},
-            "overrides": overrides,
-            "mcp_actions": actions,
-        }
+        dict(name=name if len(name) <= 24 else name[:23] + "…",
+             conditions={"logic": logic, "items": conditions[:10]},
+             overrides=overrides, mcp_actions=actions)
     )
     return parsed, warnings
-
 
 def parse_rule(natural_text: str, config: llm.LLMConfig, tools: Optional[list[ToolInfo]] = None) -> RuleParseResponse:
     """已配置 LLM 时由模型解析；未配置或调用失败时用本地关键词解析。"""

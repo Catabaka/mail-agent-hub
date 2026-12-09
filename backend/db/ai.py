@@ -2,47 +2,23 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 from datetime import datetime
 from typing import Iterable, Optional
 
-from backend.db.util import dumps, from_db_time, to_db_time, utcnow
-from backend.schemas import (
-    AIExtraction,
-    AISource,
-    ApiError,
-    Category,
-    ErrorCode,
-    Money,
-    Urgency,
-)
+from mcp_servers._queries import extraction_fields
 
+from backend.db.util import dumps, from_db_time, to_db_time, utcnow
+from backend.schemas import AIExtraction, AISource, ApiError, Category, ErrorCode, Urgency
 
 def extraction_from_row(row: sqlite3.Row, prefix: str = "") -> AIExtraction:
-    amount_value = row[prefix + "amount_value"]
-    return AIExtraction(
-        category=row[prefix + "category"],
-        summary=row[prefix + "summary"],
-        urgency=row[prefix + "urgency"],
-        ddl=from_db_time(row[prefix + "ddl"]),
-        action_links=json.loads(row[prefix + "action_links_json"]),
-        amount=None
-        if amount_value is None
-        else Money(value=amount_value, currency=row[prefix + "amount_currency"] or "CNY"),
-        needs_reply=bool(row[prefix + "needs_reply"]),
-    )
-
+    fields = extraction_fields(row, prefix)
+    fields["ddl"] = from_db_time(fields["ddl"])
+    return AIExtraction.model_validate(fields)
 
 def _require_email(conn: sqlite3.Connection, email_id: str) -> None:
     if conn.execute("SELECT 1 FROM emails WHERE id = ?", (email_id,)).fetchone() is None:
         raise ApiError(ErrorCode.EMAIL_NOT_FOUND, "邮件不存在", {"email_id": email_id})
-
-
-def get_ai_result(conn: sqlite3.Connection, email_id: str) -> Optional[AIExtraction]:
-    row = conn.execute("SELECT * FROM email_ai WHERE email_id = ?", (email_id,)).fetchone()
-    return extraction_from_row(row) if row else None
-
 
 def save_ai_result(
     conn: sqlite3.Connection,
@@ -77,7 +53,6 @@ def save_ai_result(
     )
     conn.execute("UPDATE emails SET ai_status = 'done', ai_error = ? WHERE id = ?", (error, email_id))
 
-
 def mark_ai_failed(conn: sqlite3.Connection, email_id: str, error: str) -> None:
     """已有结果时保留为 done，只记录错误（SPEC §5.1）。"""
     _require_email(conn, email_id)
@@ -88,7 +63,6 @@ def mark_ai_failed(conn: sqlite3.Connection, email_id: str, error: str) -> None:
            WHERE id = ?""",
         (error, email_id),
     )
-
 
 def override_ai_result(
     conn: sqlite3.Connection,
@@ -109,8 +83,3 @@ def override_ai_result(
     )
     if cursor.rowcount == 0:
         raise ApiError(ErrorCode.EMAIL_NOT_CLASSIFIED, "邮件尚无 AI 结果，无法修改", {"email_id": email_id})
-
-
-def delete_ai_result(conn: sqlite3.Connection, email_id: str) -> None:
-    conn.execute("DELETE FROM email_ai WHERE email_id = ?", (email_id,))
-    conn.execute("UPDATE emails SET ai_status = 'pending', ai_error = NULL WHERE id = ?", (email_id,))

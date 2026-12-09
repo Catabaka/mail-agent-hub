@@ -12,26 +12,18 @@ from backend.agent import llm, mailview, rule_engine
 from backend.agent.classifier import Classifier, Outcome
 from backend.agent.mcp_manager import BUILTIN_SERVER
 from backend.db import active_workspace, ai, approvals, connect, emails, rules, use_workspace
-from backend.schemas import (
-    AISource,
-    ApiError,
-    ApprovalOrigin,
-    ClassifyFailure,
-    ClassifyResponse,
-)
+from backend.schemas import AISource, ApiError, ApprovalOrigin, ClassifyFailure, ClassifyResponse, Rule
 
 logger = logging.getLogger(__name__)
 
 ENV_CONCURRENCY = "MAILAGENT_LLM_CONCURRENCY"
 DEFAULT_CONCURRENCY = 4
 
-
 def _concurrency() -> int:
     try:
         return max(1, min(16, int(os.environ.get(ENV_CONCURRENCY, DEFAULT_CONCURRENCY))))
     except ValueError:
         return DEFAULT_CONCURRENCY
-
 
 def _extract(classifier: Classifier, view: mailview.MailView) -> Union[Outcome, Exception]:
     try:
@@ -40,14 +32,15 @@ def _extract(classifier: Classifier, view: mailview.MailView) -> Union[Outcome, 
         logger.exception("分类失败: %s", view.id)
         return exc
 
-
-def _persist(conn: sqlite3.Connection, view: mailview.MailView, outcome: Outcome) -> int:
+def _persist(conn: sqlite3.Connection, view: mailview.MailView, outcome: Outcome, active_rules: list[Rule]) -> int:
     """写入结果并为命中规则的动作创建 pending 审批；返回新建审批数。"""
-    applied = rule_engine.apply_rules(rules.list_rules(conn, enabled_only=True), view, outcome.extraction)
+    applied = rule_engine.apply_rules(active_rules, view, outcome.extraction)
     ai.save_ai_result(
         conn, view.id, applied.extraction, outcome.source,
         matched_rule_ids=applied.matched_rule_ids, error=outcome.error,
     )
+    if not applied.actions:
+        return 0
     values = rule_engine.placeholder_values(view, applied.extraction)
     created = 0
     for rule, action in applied.actions:
@@ -68,12 +61,10 @@ def _persist(conn: sqlite3.Connection, view: mailview.MailView, outcome: Outcome
         created += approval is not None
     return created
 
-
 def classify_emails(email_ids: list[str], force: bool = False) -> ClassifyResponse:
     """同步分类。``force=False`` 时跳过已完成的邮件。工作区在整批处理中固定。"""
     with use_workspace(active_workspace()):
         return _run(list(dict.fromkeys(email_ids)), force)
-
 
 def _run(email_ids: list[str], force: bool) -> ClassifyResponse:
     failures: list[ClassifyFailure] = []
@@ -83,14 +74,14 @@ def _run(email_ids: list[str], force: bool) -> ClassifyResponse:
         with connect() as conn:
             for email_id in email_ids:
                 try:
-                    view = mailview.load(conn, email_id)
+                    row = emails.get_email_row(conn, email_id)
                 except ApiError as exc:
                     failures.append(ClassifyFailure(email_id=email_id, error=exc.message))
                     continue
-                if not force and ai.get_ai_result(conn, email_id) is not None:
+                if not force and row["ai_source"] is not None:
                     skipped += 1
                 else:
-                    views.append(view)
+                    views.append(mailview.from_rows(row, emails.list_attachment_rows(conn, email_id)))
 
     outcomes: list[Union[Outcome, Exception]] = []
     if views:
@@ -102,23 +93,34 @@ def _run(email_ids: list[str], force: bool) -> ClassifyResponse:
             else:
                 outcomes = [_extract(classifier, view) for view in views]
 
-    for view, outcome in zip(views, outcomes):
-        try:
-            with connect() as conn:
-                if isinstance(outcome, Exception):
-                    message = f"分类失败: {type(outcome).__name__}"
-                    ai.mark_ai_failed(conn, view.id, message)
+    if outcomes:
+        with connect() as conn:
+            # Hold the write lock across the source check and save. Savepoints isolate failures
+            # so a malformed item cannot roll back prior successes.
+            conn.execute("BEGIN IMMEDIATE")
+            active_rules = rules.list_rules(conn, enabled_only=True)
+            for view, outcome in zip(views, outcomes):
+                conn.execute("SAVEPOINT classify_email")
+                try:
+                    if isinstance(outcome, Exception):
+                        message = f"分类失败: {type(outcome).__name__}"
+                        ai.mark_ai_failed(conn, view.id, message)
+                        failures.append(ClassifyFailure(email_id=view.id, error=message))
+                    elif not force and emails.get_email_row(conn, view.id)["ai_source"] == AISource.MANUAL.value:
+                        skipped += 1
+                    else:
+                        created += _persist(conn, view, outcome, active_rules)
+                        succeeded += 1
+                except Exception as exc:
+                    conn.execute("ROLLBACK TO classify_email")
+                    if isinstance(exc, ApiError):
+                        message = exc.message
+                    else:
+                        logger.exception("保存分类结果失败: %s", view.id)
+                        message = f"保存结果失败: {type(exc).__name__}"
                     failures.append(ClassifyFailure(email_id=view.id, error=message))
-                elif not force and emails.get_email_row(conn, view.id)["ai_source"] == AISource.MANUAL.value:
-                    skipped += 1  # 分类期间用户手改过
-                else:
-                    created += _persist(conn, view, outcome)
-                    succeeded += 1
-        except ApiError as exc:  # 分类期间邮件被删除
-            failures.append(ClassifyFailure(email_id=view.id, error=exc.message))
-        except Exception as exc:
-            logger.exception("保存分类结果失败: %s", view.id)
-            failures.append(ClassifyFailure(email_id=view.id, error=f"保存结果失败: {type(exc).__name__}"))
+                finally:
+                    conn.execute("RELEASE classify_email")
 
     return ClassifyResponse(
         processed=succeeded + len(failures),

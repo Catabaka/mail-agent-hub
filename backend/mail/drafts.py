@@ -16,19 +16,17 @@ from typing import Optional, Sequence
 from backend.db import accounts, connect, emails, paths
 from backend.db.util import new_id, utcnow
 from backend.mail.parser import SYNTHETIC_ID_DOMAIN
+from mcp_servers._filesystem import atomic_write, is_link
 
 _DRAFT_ID = re.compile(r"^drf_[0-9a-f]{32}$")
 _ADDRESS = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+$")
 _INTERNAL_HEADERS = ("X-Unsent", "X-MailAgent-Account-ID", "X-MailAgent-Email-ID")
 
-
 class DraftError(Exception):
     """草稿不存在或内容不合法。"""
 
-
 class DraftNotFound(DraftError):
     """指定的草稿不存在。"""
-
 
 @dataclass
 class Draft:
@@ -43,10 +41,8 @@ class Draft:
     created_at: Optional[datetime]
     sent: bool
 
-
 def _one_line(value: str) -> str:
     return re.sub(r"[\r\n\x00]+", " ", value).strip()
-
 
 def _check_addresses(values: Sequence[str]) -> list[str]:
     cleaned = [v.strip() for v in values]
@@ -55,11 +51,9 @@ def _check_addresses(values: Sequence[str]) -> list[str]:
             raise DraftError(f"收件人地址不合法: {value!r}")
     return cleaned
 
-
 def reply_subject(subject: str) -> str:
     subject = _one_line(subject)
     return subject if re.match(r"(?i)^(re|回复|答复)\s*[:：]", subject) else f"Re: {subject}"
-
 
 def save_reply_draft(
     email_id: str,
@@ -98,16 +92,14 @@ def save_reply_draft(
     message.set_content(body)
 
     draft_id = new_id("drf")
-    directory = paths.drafts_dir()
+    directory = paths.resolve_in_workspace("drafts")
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / f"{draft_id}.eml"
-    target.write_bytes(message.as_bytes(policy=policy.SMTP))
+    atomic_write(target, message.as_bytes(policy=policy.SMTP))
     return _load(target, sent=False)
-
 
 def read_message(path: Path) -> EmailMessage:
     return email.message_from_bytes(path.read_bytes(), policy=policy.default)
-
 
 def _load(path: Path, sent: bool) -> Draft:
     message = read_message(path)
@@ -132,40 +124,34 @@ def _load(path: Path, sent: bool) -> Draft:
         sent=sent,
     )
 
-
 def _locate(draft_id: str) -> tuple[Path, bool]:
-    if _DRAFT_ID.match(draft_id):
-        for directory, sent in ((paths.drafts_dir(), False), (paths.drafts_dir() / "sent", True)):
-            candidate = directory / f"{draft_id}.eml"
-            if candidate.is_file():
+    if _DRAFT_ID.fullmatch(draft_id):
+        for relative, sent in (("drafts", False), ("drafts/sent", True)):
+            candidate = paths.resolve_in_workspace(relative) / f"{draft_id}.eml"
+            if not is_link(candidate) and candidate.is_file():
                 return candidate, sent
     raise DraftNotFound("草稿不存在")
-
 
 def load_draft(draft_id: str) -> Draft:
     path, sent = _locate(draft_id)
     return _load(path, sent)
 
-
 def list_drafts(*, sent: bool = False) -> list[Draft]:
-    directory = paths.drafts_dir() / "sent" if sent else paths.drafts_dir()
+    directory = paths.resolve_in_workspace("drafts/sent" if sent else "drafts")
     if not directory.is_dir():
         return []
-    found = [_load(p, sent) for p in directory.glob("drf_*.eml")]
+    found = [_load(p, sent) for p in directory.glob("drf_*.eml") if not is_link(p)]
     return sorted(found, key=lambda d: (d.created_at.timestamp() if d.created_at else 0, d.id), reverse=True)
-
 
 def delete_draft(draft_id: str) -> None:
     _locate(draft_id)[0].unlink()
 
-
 def mark_sent(draft: Draft) -> Draft:
-    directory = paths.drafts_dir() / "sent"
+    directory = paths.resolve_in_workspace("drafts/sent")
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / draft.path.name
     os.replace(draft.path, target)
     return _load(target, sent=True)
-
 
 def outgoing_message(draft: Draft) -> EmailMessage:
     message = read_message(draft.path)

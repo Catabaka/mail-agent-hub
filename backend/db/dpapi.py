@@ -8,10 +8,8 @@ from ctypes import wintypes
 
 _UI_FORBIDDEN = 0x01
 
-
 class _Blob(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
 
 def _call(function_name: str, data: bytes) -> bytes:
     if sys.platform != "win32":
@@ -42,10 +40,8 @@ def _call(function_name: str, data: bytes) -> bytes:
     finally:
         kernel32.LocalFree(ctypes.cast(result.pbData, ctypes.c_void_p))
 
-
 def protect(secret: str) -> bytes:
     return _call("CryptProtectData", secret.encode("utf-8"))
-
 
 def unprotect(blob: bytes) -> str:
     return _call("CryptUnprotectData", bytes(blob)).decode("utf-8")

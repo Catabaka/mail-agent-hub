@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime as dt
 import html
-import json
 import logging
 import re
 import threading
@@ -44,13 +43,11 @@ SYSTEM_PROMPT = """你是 MailAgent Hub 的邮件分类器。阅读用户给出�
 - amount: {"value": 数字, "currency": "CNY"} 或 null，指用户需支付或收到的主要金额
 - needs_reply: true 或 false，发件人是否期待用户本人回复"""
 
-
 @dataclass
 class Outcome:
     extraction: AIExtraction
     source: AISource
     error: Optional[str] = None
-
 
 def build_messages(mail: MailView, now: dt.datetime, include_attachment_text: bool) -> list[dict[str, str]]:
     payload: dict[str, Any] = {
@@ -66,21 +63,16 @@ def build_messages(mail: MailView, now: dt.datetime, include_attachment_text: bo
     }
     if include_attachment_text and mail.attachment_text:
         payload["邮件"]["附件文本"] = mail.attachment_text[:ATTACHMENT_TEXT_LIMIT]
-    return [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": json.dumps(payload, ensure_ascii=False, indent=1)},
-    ]
+    return llm.prompt_messages(SYSTEM_PROMPT, payload, indent=1)
 
-
-# --- 对模型输出做有限的归一化 --------------------------------------------------
+# 对模型输出做有限的归一化
 
 _URGENCY_ALIASES = {"高": "high", "中": "medium", "低": "low", "urgent": "high", "normal": "medium"}
 _TRUE = {"true", "yes", "是", "需要"}
 _FALSE = {"false", "no", "否", "不需要"}
 _CURRENCIES = {"RMB": "CNY", "元": "CNY", "¥": "CNY", "￥": "CNY", "人民币": "CNY", "$": "USD", "美元": "USD"}
-_ALLOWED_URL = re.compile(r"^(?:https?://|mailto:)\S+$", re.I)
-_NOISE_LINK = re.compile(r"unsubscribe|optout|opt-out|退订", re.I)
-
+_NOISE_LINK = re.compile(r"unsubscribe|optout|opt-out|退订|取消订阅", re.I)
+_OBSERVED_URL = re.compile(r"""(?:https?://|mailto:)[^\s<>()（）\[\]"'，。；、]+""", re.I)
 
 def _normalize_ddl(value: Any) -> Optional[str]:
     """无法确定的时间一律给 null，不猜（SPEC §5）。"""
@@ -89,32 +81,31 @@ def _normalize_ddl(value: Any) -> Optional[str]:
     text = value.strip().replace("Z", "+00:00").replace("z", "+00:00")
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-            moment = dt.datetime.combine(dt.date.fromisoformat(text), dt.time(23, 59))
-        else:
-            moment = dt.datetime.fromisoformat(text)
+            text += "T23:59:00"
+        moment = dt.datetime.fromisoformat(text)
     except ValueError:
         return None
     return (moment if moment.tzinfo else moment.astimezone()).isoformat()
-
 
 def _normalize_links(value: Any, mail: MailView) -> list[dict[str, str]]:
     """只保留邮件里原样出现过的链接：模型编造或改写的地址一律丢弃。"""
     if not isinstance(value, list):
         return []
     haystack = "\n".join((mail.body_text, html.unescape(mail.body_html or "")))
+    observed = {match.group() for match in _OBSERVED_URL.finditer(haystack)}
+    observed.update(url.rstrip(".,:;!?") for url in tuple(observed))
     links: dict[str, dict[str, str]] = {}
     for item in value:
         if not isinstance(item, dict):
             continue
         url = str(item.get("url") or "").strip()
         label = " ".join(str(item.get("label") or "").split()) or "打开链接"
-        if not _ALLOWED_URL.match(url) or len(url) > 2048 or url not in haystack:
+        if url not in observed or len(url) > 2048:
             continue
-        if _NOISE_LINK.search(url) or _NOISE_LINK.search(label):
+        if heuristics._TRACKING.search(url) or any(_NOISE_LINK.search(text) for text in (url, label)):
             continue
         links.setdefault(url, {"label": label[:100], "url": url})
     return list(links.values())[:10]
-
 
 def _normalize_amount(value: Any) -> Optional[dict[str, Any]]:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -130,7 +121,6 @@ def _normalize_amount(value: Any) -> Optional[dict[str, Any]]:
     currency = str(value.get("currency") or "CNY").strip()
     currency = _CURRENCIES.get(currency.upper(), currency.upper())
     return {"value": number, "currency": currency if re.fullmatch(r"[A-Z]{3}", currency) else "CNY"}
-
 
 def normalize_extraction(data: dict[str, Any], mail: MailView) -> AIExtraction:
     """容忍常见的格式偏差；分类、摘要、紧急度、是否回复缺失或无法识别时校验失败。"""
@@ -157,9 +147,7 @@ def normalize_extraction(data: dict[str, Any], mail: MailView) -> AIExtraction:
         clean["urgency"] = "low"
     return AIExtraction.model_validate(clean)
 
-
-# --- 分类器 -------------------------------------------------------------------
-
+# 分类器
 
 class Classifier:
     """一个批次复用一个实例：端点不可用时熔断，避免每封邮件都等超时。线程安全。"""

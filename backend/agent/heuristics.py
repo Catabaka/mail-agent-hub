@@ -33,7 +33,6 @@ _PROTECTED = re.compile(
 )
 OTP_MAX_BODY = 400
 
-
 def _noise(summary: str) -> AIExtraction:
     return AIExtraction(
         category=Category.LOW_PRIORITY,
@@ -45,11 +44,9 @@ def _noise(summary: str) -> AIExtraction:
         needs_reply=False,
     )
 
-
 def one_line(text: str, limit: int) -> str:
     cleaned = " ".join((text or "").split()) or "（无主题）"
     return cleaned if len(cleaned) <= limit else cleaned[: limit - 1] + "…"
-
 
 def detect_noise(mail: MailView) -> Optional[AIExtraction]:
     """纯验证码或明显的推广广告返回低优降噪结果，否则返回 None。"""
@@ -72,8 +69,7 @@ def detect_noise(mail: MailView) -> Optional[AIExtraction]:
         return _noise(f"{sender} 的推广邮件：{subject}")
     return None
 
-
-# --- 兜底抽取 -----------------------------------------------------------------
+# 兜底抽取
 
 _CATEGORY_WORDS: tuple[tuple[Category, tuple[str, ...]], ...] = (
     # 顺序即平分时的优先级
@@ -110,7 +106,6 @@ _MONEY = re.compile(
 )
 _MONEY_HINT = re.compile(r"应付|应缴|金额|合计|总计|实付|缴费|扣费|扣款|支付|票价|费用")
 
-
 def _category(mail: MailView) -> Category:
     subject, body = mail.subject.lower(), mail.body_text[:4000].lower()
     best, best_score = Category.IMPORTANT, 0
@@ -121,7 +116,6 @@ def _category(mail: MailView) -> Category:
         if score > best_score:
             best, best_score = category, score
     return best
-
 
 def _moment(match: re.Match, day: dt.date) -> Optional[dt.datetime]:
     hour_text = match.group("hour")
@@ -135,7 +129,6 @@ def _moment(match: re.Match, day: dt.date) -> Optional[dt.datetime]:
             return None
         clock = dt.time(hour, minute)
     return dt.datetime.combine(day, clock).astimezone()  # 按本机时区理解
-
 
 def find_deadline(mail: MailView) -> Optional[dt.datetime]:
     """只认出现在截止/时间提示词附近、且不早于邮件日期的时间；取最近的一个。"""
@@ -163,7 +156,6 @@ def find_deadline(mail: MailView) -> Optional[dt.datetime]:
                 found.append(moment)
     return min(found) if found else None
 
-
 def _amount(text: str) -> Optional[Money]:
     matches = list(_MONEY.finditer(text))
     if not matches:
@@ -174,7 +166,6 @@ def _amount(text: str) -> Optional[Money]:
     marker = (chosen.group("symbol") or chosen.group("unit") or "").upper()
     return Money(value=value, currency="USD" if marker in ("$", "USD", "美元") else "CNY")
 
-
 def _links(body: str) -> list[ActionLink]:
     links: list[ActionLink] = []
     seen: set[str] = set()
@@ -182,13 +173,14 @@ def _links(body: str) -> list[ActionLink]:
         for match in _URL.finditer(line):
             url = match.group(0).rstrip(".,:;!?")
             before = line[: match.start()]
-            if url in seen or len(url) > 2048 or _TRACKING.search(url) or _UNSUBSCRIBE.search(before[-16:]):
+            if url in seen or len(url) > 2048 or not _URL.fullmatch(url):
+                continue
+            if _TRACKING.search(url) or _UNSUBSCRIBE.search(before[-16:]):
                 continue
             seen.add(url)
             label = re.split(r"[。！？.!?]", before.strip(" ：:（(-—>\t"))[-1].strip()
             links.append(ActionLink(label=label[-20:] or "打开链接", url=url))
     return links[:3]
-
 
 def urgency_for(category: Category, ddl: Optional[dt.datetime], needs_reply: bool, text: str, now: dt.datetime) -> Urgency:
     if category == Category.LOW_PRIORITY:
@@ -199,7 +191,6 @@ def urgency_for(category: Category, ddl: Optional[dt.datetime], needs_reply: boo
     if (remaining is not None and remaining <= dt.timedelta(days=14)) or needs_reply:
         return Urgency.MEDIUM
     return Urgency.LOW
-
 
 def extract(mail: MailView, now: dt.datetime) -> AIExtraction:
     noise = detect_noise(mail)

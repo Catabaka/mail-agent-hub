@@ -12,7 +12,8 @@ import threading
 from email.message import EmailMessage
 from typing import Optional, Sequence
 
-from backend.db import accounts, active_workspace, connect, dpapi
+from backend.db import accounts, active_workspace, dpapi
+from backend.db.connection import run_db
 from backend.mail import drafts
 from backend.mail.providers import SMTP_PORT, SmtpSettings, resolve_smtp
 from backend.schemas import AccountProvider, Workspace
@@ -20,27 +21,21 @@ from backend.schemas import AccountProvider, Workspace
 TIMEOUT_SECONDS = 30
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
-
 class MailSendError(Exception):
     """发送失败。消息可直接展示给用户，不包含凭证。"""
-
 
 class SendNotAllowed(MailSendError):
     """演示工作区不能发信。"""
 
-
 class DraftAlreadySent(MailSendError):
     """草稿已发送或正在发送。"""
-
 
 # 同一草稿的并发发送请求只放行一个
 _sending: set[str] = set()
 _sending_lock = threading.Lock()
 
-
 def is_loopback(host: str) -> bool:
     return host.lower() in _LOOPBACK
-
 
 def _deliver(message: EmailMessage, settings: SmtpSettings, username: str, password: str) -> None:
     context = ssl.create_default_context()
@@ -59,7 +54,6 @@ def _deliver(message: EmailMessage, settings: SmtpSettings, username: str, passw
         client.login(username, password)
         client.send_message(message)
 
-
 def send_draft(draft_id: str, smtp: Optional[SmtpSettings] = None) -> drafts.Draft:
     """发送草稿，成功后移入 drafts\\sent。"""
     if active_workspace() == Workspace.DEMO:
@@ -74,13 +68,11 @@ def send_draft(draft_id: str, smtp: Optional[SmtpSettings] = None) -> drafts.Dra
         with _sending_lock:
             _sending.discard(draft_id)
 
-
 def _send(draft_id: str, smtp: Optional[SmtpSettings]) -> drafts.Draft:
     draft = drafts.load_draft(draft_id)
     if draft.sent:
         raise DraftAlreadySent("该草稿已经发送过")
-    with connect() as conn:
-        row = dict(accounts.get_account_row(conn, draft.account_id))
+    row = run_db(accounts.get_account_row, draft.account_id)
     if row["is_demo"] or not row["secret_blob"]:
         raise MailSendError("该账号没有可用的发信凭证")
     settings = smtp or resolve_smtp(AccountProvider(row["provider"]), row["imap_host"])
@@ -91,7 +83,6 @@ def _send(draft_id: str, smtp: Optional[SmtpSettings]) -> drafts.Draft:
     except (smtplib.SMTPException, OSError) as exc:
         raise MailSendError(f"发送失败: {type(exc).__name__}（{settings.host}:{settings.port}）") from None
     return drafts.mark_sent(draft)
-
 
 def send_reply(
     email_id: str,

@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, Field, TypeAdapter, ValidationError
 
 from backend.schemas import ActionUrl
 from mcp_servers import _common as common
+from mcp_servers._filesystem import atomic_write
 
 PRODID = "-//MailAgent Hub//calendar_ics 1.0//ZH"
 _AWARE = TypeAdapter(AwareDatetime)
@@ -20,17 +21,14 @@ _URL = TypeAdapter(ActionUrl)
 
 mcp = FastMCP("calendar_ics", log_level="WARNING")
 
-
 def _parse_time(value: str, name: str) -> dt.datetime:
     try:
         return _AWARE.validate_python(value).replace(microsecond=0)
     except ValidationError:
         raise ValueError(f"{name} 必须是带时区的 ISO 8601 时间，例如 2026-12-10T18:00:00+08:00: {value!r}") from None
 
-
 def _utc(value: dt.datetime) -> str:
     return value.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
 
 def _escape(text: str) -> str:
     """TEXT 值转义（RFC 5545 §3.3.11），并去掉其余控制字符。"""
@@ -38,16 +36,14 @@ def _escape(text: str) -> str:
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
     return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
-
 def _unescape(text: str) -> str:
     return re.sub(r"\\([\\;,nN])", lambda m: "\n" if m.group(1) in "nN" else m.group(1), text)
-
 
 def _fold(line: str) -> str:
     """每行不超过 75 个八位组，且不拆开 UTF-8 字符（RFC 5545 §3.1）。"""
     chunks, current, size = [], "", 0
     for char in line:
-        width = len(char.encode("utf-8"))
+        width = len(char.encode("utf-8", "replace"))
         limit = 75 if not chunks else 74  # 续行开头的空格占 1
         if size + width > limit:
             chunks.append(current)
@@ -57,7 +53,6 @@ def _fold(line: str) -> str:
     chunks.append(current)
     return "\r\n ".join(chunks)
 
-
 def _alarm(title: str, minutes: int) -> list[str]:
     return [
         "BEGIN:VALARM",
@@ -66,7 +61,6 @@ def _alarm(title: str, minutes: int) -> list[str]:
         f"TRIGGER:-PT{minutes}M",
         "END:VALARM",
     ]
-
 
 @mcp.tool()
 def create_event(
@@ -125,11 +119,11 @@ def create_event(
     lines += ["END:VEVENT", "END:VCALENDAR"]
 
     workspace = common.workspace_dir()
-    directory = workspace / "calendar"
+    directory = common.ensure_inside(workspace, workspace / "calendar")
     directory.mkdir(parents=True, exist_ok=True)
     name = f"{begins.astimezone():%Y%m%d}_{common.safe_filename(title.replace('.', '_'), 'event', 40)}_{digest[:8]}.ics"
-    target = common.ensure_inside(directory, directory / name)
-    target.write_bytes("".join(_fold(line) + "\r\n" for line in lines).encode("utf-8", "replace"))
+    target = directory / name
+    atomic_write(target, "".join(_fold(line) + "\r\n" for line in lines).encode("utf-8", "replace"))
     return {
         "uid": uid,
         "path": str(target),
@@ -137,7 +131,6 @@ def create_event(
         "start": begins.isoformat(),
         "end": ends.isoformat(),
     }
-
 
 def _read_event(path: Path) -> Optional[dict[str, Any]]:
     try:
@@ -168,13 +161,15 @@ def _read_event(path: Path) -> Optional[dict[str, Any]]:
     except (KeyError, ValueError):
         return None
 
-
 @mcp.tool()
 def list_events(date_from: Optional[dt.date] = None, date_to: Optional[dt.date] = None) -> dict[str, Any]:
     """列出本地日程，可按开始日期范围（YYYY-MM-DD，本机时区，含两端）过滤。"""
-    directory = common.workspace_dir() / "calendar"
+    workspace = common.workspace_dir()
+    directory = common.ensure_inside(workspace, workspace / "calendar")
     events = []
-    for path in directory.glob("*.ics") if directory.is_dir() else []:
+    for path in directory.glob("*.ics"):
+        if common.is_link(path):
+            continue
         event = _read_event(path)
         if event is None:
             continue
@@ -184,7 +179,6 @@ def list_events(date_from: Optional[dt.date] = None, date_to: Optional[dt.date] 
         events.append(event)
     events.sort(key=lambda e: (dt.datetime.fromisoformat(e["start"]), e["uid"]))
     return {"events": events}
-
 
 if __name__ == "__main__":
     mcp.run("stdio")

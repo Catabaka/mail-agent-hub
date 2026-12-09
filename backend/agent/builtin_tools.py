@@ -10,33 +10,19 @@ from __future__ import annotations
 from email.utils import parseaddr
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from backend.agent.mcp_manager import BUILTIN_SERVER, ToolOutcome
 from backend.db import accounts, active_workspace, connect, emails
 from backend.mail import drafts, smtp
-from backend.schemas import (
-    ApiError,
-    EmailAddressStr,
-    McpTool,
-    ResourceId,
-    ToolResultPayload,
-    Workspace,
-)
+from backend.schemas import ApiError, DraftCreate, EmailAddressStr, McpTool, ToolResultPayload, Workspace
 
 SAVE_DRAFT = "save_draft"
 SEND_REPLY = "send_reply"
 BODY_LIMIT = 20_000
 
-
-class _ReplyArguments(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    email_id: ResourceId
-    body: str = Field(min_length=1, max_length=BODY_LIMIT)
-    subject: Optional[str] = Field(default=None, max_length=500)
+class _ReplyArguments(DraftCreate):
     to: Optional[list[EmailAddressStr]] = Field(default=None, max_length=20)
-    cc: list[EmailAddressStr] = Field(default_factory=list, max_length=20)
 
     @field_validator("to", "cc", mode="before")
     @classmethod
@@ -48,7 +34,6 @@ class _ReplyArguments(BaseModel):
         if not isinstance(items, list):
             return value
         return [parseaddr(i)[1] or i if isinstance(i, str) else i for i in items]
-
 
 _ADDRESS_LIST = {"type": "array", "items": {"type": "string"}}
 _INPUT_SCHEMA = {
@@ -67,28 +52,20 @@ _DESCRIPTIONS = {
     SEND_REPLY: "通过该账号的 SMTP 发送一封回复",
 }
 
-
 def _can_send() -> bool:
     if active_workspace() == Workspace.DEMO:
         return False
     with connect() as conn:
         return any(not account.is_demo for account in accounts.list_accounts(conn))
 
-
 def tools() -> list[McpTool]:
     """当前工作区可提供给模型的内置工具。演示模式下没有发信工具。"""
     names = [SAVE_DRAFT, SEND_REPLY] if _can_send() else [SAVE_DRAFT]
     return [
-        McpTool(
-            server=BUILTIN_SERVER,
-            name=name,
-            description=_DESCRIPTIONS[name],
-            input_schema=_INPUT_SCHEMA,
-            requires_approval=True,
-        )
+        McpTool(server=BUILTIN_SERVER, name=name, description=_DESCRIPTIONS[name],
+                input_schema=_INPUT_SCHEMA, requires_approval=True)
         for name in names
     ]
-
 
 def prepare(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     """生成审批前校验并补全参数。不合法抛 ValueError（消息可回给模型），邮件不存在抛 ApiError。"""
@@ -117,7 +94,6 @@ def prepare(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
     subject = " ".join((args.subject or "").split()) or drafts.reply_subject(original.subject)
     return {"email_id": args.email_id, "to": to, "cc": args.cc, "subject": subject, "body": args.body}
 
-
 def execute(tool: str, arguments: dict[str, Any]) -> ToolOutcome:
     """批准后执行（阻塞调用）。"""
     action = {SAVE_DRAFT: drafts.save_reply_draft, SEND_REPLY: smtp.send_reply}.get(tool)
@@ -137,10 +113,5 @@ def execute(tool: str, arguments: dict[str, Any]) -> ToolOutcome:
     except ApiError as exc:
         return ToolOutcome(False, error=exc.message)
     done = "已发送给" if tool == SEND_REPLY else "已保存草稿，收件人"
-    return ToolOutcome(
-        True,
-        ToolResultPayload(
-            text=f"{done} {', '.join(draft.to)}",
-            structured={"draft_id": draft.id, "path": str(draft.path), "to": draft.to},
-        ),
-    )
+    details = {"draft_id": draft.id, "path": str(draft.path), "to": draft.to}
+    return ToolOutcome(True, ToolResultPayload(text=f"{done} {', '.join(draft.to)}", structured=details))

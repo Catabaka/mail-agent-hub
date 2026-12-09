@@ -16,7 +16,8 @@ from typing import Iterator, Optional
 from imap_tools import AND, BaseMailBox, MailBox, MailBoxUnencrypted, MailMessageFlags
 from imap_tools.errors import MailboxFolderSelectError, MailboxLoginError
 
-from backend.db import accounts, active_workspace, connect, dpapi, emails, use_workspace
+from backend.db import accounts, active_workspace, connect, dpapi, use_workspace
+from backend.db.connection import run_db
 from backend.db.util import utcnow
 from backend.mail.hooks import run_post_ingest_hook
 from backend.mail.ingest import store_email
@@ -34,7 +35,6 @@ imaplib.Commands.setdefault("ID", ("AUTH", "SELECTED"))
 
 _lock = threading.Lock()
 _running: dict[tuple[Workspace, str], Optional[threading.Thread]] = {}
-
 
 @contextmanager
 def open_mailbox(
@@ -62,13 +62,11 @@ def open_mailbox(
         except Exception:
             logger.debug("IMAP logout 失败", exc_info=True)
 
-
 def _select_readonly(box: BaseMailBox, folder: str) -> None:
     try:
         box.folder.set(folder, readonly=True)
     except MailboxFolderSelectError:
         raise ApiError(ErrorCode.IMAP_CONNECTION_FAILED, f"无法打开文件夹 {folder}") from None
-
 
 def _new_uids(box: BaseMailBox, account_id: str, uids: list[str]) -> list[str]:
     """从候选 UID 中挑出本地没有的邮件（只下载头部）。"""
@@ -77,13 +75,16 @@ def _new_uids(box: BaseMailBox, account_id: str, uids: list[str]) -> list[str]:
         if message.uid:
             found.setdefault(message_id_of(message.obj), message.uid)
     with connect() as conn:
-        fresh = [uid for mid, uid in found.items() if not emails.message_id_exists(conn, account_id, mid)]
+        placeholders = ",".join("?" for _ in found)
+        existing = {row[0] for row in conn.execute(
+            f"SELECT message_id FROM emails WHERE account_id = ? AND message_id IN ({placeholders})",
+            (account_id, *found),
+        )}
+    fresh = [uid for mid, uid in found.items() if mid not in existing]
     return sorted(fresh, key=int)
 
-
 def _sync(account_id: str, request: SyncRequest) -> tuple[list[str], int, list[str]]:
-    with connect() as conn:
-        row = dict(accounts.get_account_row(conn, account_id))
+    row = run_db(accounts.get_account_row, account_id)
     secret = dpapi.unprotect(row["secret_blob"])
     new_ids: list[str] = []
     problems: list[str] = []
@@ -98,8 +99,7 @@ def _sync(account_id: str, request: SyncRequest) -> tuple[list[str], int, list[s
         if not candidates:
             return new_ids, fetched, problems
         wanted = _new_uids(box, account_id, candidates)
-        with connect() as conn:
-            accounts.update_sync_progress(conn, account_id, fetched, 0)
+        run_db(accounts.update_sync_progress, account_id, fetched, 0)
         for uid in wanted:
             for message in box.fetch(uid_list=[uid], mark_seen=False):
                 try:
@@ -123,12 +123,10 @@ def _sync(account_id: str, request: SyncRequest) -> tuple[list[str], int, list[s
                     problems.append(uid)
     return new_ids, fetched, problems
 
-
 def run_sync(account_id: str, request: SyncRequest, workspace: Workspace) -> SyncStatus:
     """同步执行一次同步（后台线程和测试共用）。工作区在整个过程中固定。"""
     with use_workspace(workspace):
-        with connect() as conn:
-            accounts.begin_sync(conn, account_id)
+        run_db(accounts.begin_sync, account_id)
         new_ids: list[str] = []
         try:
             new_ids, fetched, problems = _sync(account_id, request)
@@ -140,8 +138,7 @@ def run_sync(account_id: str, request: SyncRequest, workspace: Workspace) -> Syn
         else:
             state = SyncState.SUCCEEDED
             error = f"{len(problems)} 封邮件解析失败，已跳过" if problems else None
-            with connect() as conn:
-                accounts.update_sync_progress(conn, account_id, fetched, len(new_ids))
+            run_db(accounts.update_sync_progress, account_id, fetched, len(new_ids))
         # 分类回调结束后才宣告完成，调用方看到 succeeded 时结果已就绪
         if new_ids:
             run_post_ingest_hook(new_ids, workspace)
@@ -149,11 +146,9 @@ def run_sync(account_id: str, request: SyncRequest, workspace: Workspace) -> Syn
             accounts.finish_sync(conn, account_id, state, error)
             return accounts.get_sync_status(conn, account_id)
 
-
 def is_syncing(account_id: str, workspace: Optional[Workspace] = None) -> bool:
     with _lock:
         return (workspace or active_workspace(), account_id) in _running
-
 
 def start_sync(account_id: str, request: Optional[SyncRequest] = None) -> SyncStatus:
     """触发后台同步，立即返回 running 状态。"""
@@ -190,13 +185,11 @@ def start_sync(account_id: str, request: Optional[SyncRequest] = None) -> SyncSt
         raise
     return status
 
-
 def wait_for_sync(account_id: str, timeout: float = 60, workspace: Optional[Workspace] = None) -> None:
     with _lock:
         thread = _running.get((workspace or active_workspace(), account_id))
     if thread is not None:
         thread.join(timeout)
-
 
 def get_sync_status(account_id: str) -> SyncStatus:
     with connect() as conn:

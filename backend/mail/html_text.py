@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
+_WHITESPACE = re.compile(r"\s+")
 _SKIP = {"script", "style", "head", "title", "noscript", "template", "svg", "object", "iframe"}
 _BLOCK = {
     "p", "div", "br", "tr", "li", "ul", "ol", "table", "blockquote", "section", "article",
@@ -12,8 +13,9 @@ _BLOCK = {
 }
 _VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+_LINE_SPACES = re.compile(r"[ \t　]+")
+_BLANK_LINES = re.compile(r"\n{3,}")
 _INVISIBLE = re.compile(r"[​-‏⁠﻿͏­]")
-
 
 class _Extractor(HTMLParser):
     def __init__(self) -> None:
@@ -23,9 +25,9 @@ class _Extractor(HTMLParser):
         self._links: list[tuple[str, int]] = []
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
-        attributes = {k: v or "" for k, v in attrs}
+        attributes = {k: v or "" for k, v in attrs} if attrs else {}
         if tag not in _VOID and (
-            self._hidden or tag in _SKIP or _HIDDEN_STYLE.search(attributes.get("style", ""))
+            self._hidden or tag in _SKIP or "hidden" in attributes or _HIDDEN_STYLE.search(attributes.get("style", ""))
         ):
             self._hidden.append(tag)
             return
@@ -58,14 +60,12 @@ class _Extractor(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         if not self._hidden:
-            self.parts.append(re.sub(r"\s+", " ", data))
-
+            self.parts.append(_WHITESPACE.sub(" ", data))
 
 def normalize_text(text: str) -> str:
     text = _INVISIBLE.sub("", text.replace("\r\n", "\n").replace("\r", "\n")).replace("\xa0", " ")
-    lines = [re.sub(r"[ \t　]+", " ", line).strip() for line in text.split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-
+    lines = [_LINE_SPACES.sub(" ", line).strip() for line in text.split("\n")]
+    return _BLANK_LINES.sub("\n\n", "\n".join(lines)).strip()
 
 def html_to_text(html: str) -> str:
     extractor = _Extractor()

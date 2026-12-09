@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from typing import Annotated, Any, Literal, Optional
 
 from mcp.server.fastmcp import FastMCP
@@ -14,6 +15,7 @@ from pydantic import Field
 
 from backend.schemas import Category, Urgency
 from mcp_servers import _common as common
+from mcp_servers._queries import equality_filters, substring_filter, where_clause
 
 BODY_LIMIT = 20000
 EXCERPT_LIMIT = 600
@@ -21,10 +23,10 @@ _URGENCY_RANK = {"high": 0, "medium": 1, "low": 2, None: 3}
 
 mcp = FastMCP("mail_tools", log_level="WARNING")
 
-
-def _like(text: str) -> str:
-    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-
+def _search_fields(row: sqlite3.Row) -> dict[str, Any]:
+    return dict(subject=row["subject"], sender=common.sender_of(row), date=common.local_iso(row["date"]),
+                category=row["category"], summary=row["summary"], urgency=row["urgency"],
+                ddl=common.local_iso(row["ddl"]))
 
 @mcp.tool()
 def search_emails(
@@ -38,24 +40,18 @@ def search_emails(
 
     query 按空白分词，所有词都须命中（主题、发件人、正文或 AI 摘要）；可叠加账号、分类、紧急度过滤。
     """
-    clauses: list[str] = []
-    params: list[Any] = []
+    clauses, params = equality_filters({"e.account_id": account_id, "a.category": category, "a.urgency": urgency})
     columns = ("e.subject", "e.sender_name", "e.sender_address", "e.body_text", "IFNULL(a.summary, '')")
-    for word in query.split()[:10]:
-        clauses.append("(" + " OR ".join(f"{c} LIKE ? ESCAPE '\\'" for c in columns) + ")")
-        params.extend([_like(word)] * len(columns))
-    for column, value in (
-        ("e.account_id", account_id),
-        ("a.category", category.value if category else None),
-        ("a.urgency", urgency.value if urgency else None),
-    ):
-        if value is not None:
-            clauses.append(f"{column} = ?")
-            params.append(value)
+    words = query.split()[:10]
+    for word in words:
+        clause, values = substring_filter(columns, word)
+        clauses.append(clause)
+        params.extend(values)
     source = "FROM emails e LEFT JOIN email_ai a ON a.email_id = e.id"
-    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    where = where_clause(clauses)
     with common.open_database(common.workspace_dir()) as conn:
-        total = conn.execute(f"SELECT COUNT(*) {source}{where}", params).fetchone()[0]
+        count_from = source if words or category or urgency else "FROM emails e"
+        total = conn.execute(f"SELECT COUNT(*) {count_from}{where}", params).fetchone()[0]
         rows = conn.execute(
             f"""SELECT e.id, e.account_id, e.subject, e.sender_name, e.sender_address, e.date,
                        a.category, a.summary, a.urgency, a.ddl
@@ -64,22 +60,8 @@ def search_emails(
         ).fetchall()
     return {
         "total": total,
-        "items": [
-            {
-                "email_id": r["id"],
-                "account_id": r["account_id"],
-                "subject": r["subject"],
-                "sender": common.sender_of(r),
-                "date": common.local_iso(r["date"]),
-                "category": r["category"],
-                "summary": r["summary"],
-                "urgency": r["urgency"],
-                "ddl": common.local_iso(r["ddl"]),
-            }
-            for r in rows
-        ],
+        "items": [dict(email_id=row["id"], account_id=row["account_id"], **_search_fields(row)) for row in rows],
     }
-
 
 @mcp.tool()
 def get_email(email_id: str) -> dict[str, Any]:
@@ -99,7 +81,6 @@ def get_email(email_id: str) -> dict[str, Any]:
         "ai": common.ai_of(row),
     }
 
-
 @mcp.tool()
 def summarize_emails(
     email_ids: Annotated[list[str], Field(min_length=1, max_length=50)],
@@ -110,20 +91,7 @@ def summarize_emails(
         rows = [common.require_email(conn, email_id) for email_id in ids]
         attachment_names = {r["id"]: [a["filename"] for a in common.attachment_rows(conn, r["id"])] for r in rows}
     rows.sort(key=lambda r: (_URGENCY_RANK[r["urgency"]], r["ddl"] or "9999", r["date"]))
-    items = [
-        {
-            "email_id": r["id"],
-            "subject": r["subject"],
-            "sender": common.sender_of(r),
-            "date": common.local_iso(r["date"]),
-            "category": r["category"],
-            "summary": r["summary"],
-            "urgency": r["urgency"],
-            "ddl": common.local_iso(r["ddl"]),
-            "amount": common.amount_of(r),
-        }
-        for r in rows
-    ]
+    items = [dict(email_id=row["id"], **_search_fields(row), amount=common.amount_of(row)) for row in rows]
     lines = [f"# 邮件汇总（{len(items)} 封，按紧急度和截止时间排列）", ""]
     for index, (row, item) in enumerate(zip(rows, items), start=1):
         heading = " ".join(item["subject"].split())
@@ -144,7 +112,6 @@ def summarize_emails(
         lines += [f"- 正文摘录：{excerpt}", ""]
     return {"count": len(items), "digest_markdown": "\n".join(lines), "items": items}
 
-
 _TONES = {
     "formal": ("{name}您好：", "此致\n敬礼"),
     "friendly": ("{name}你好～", "祝好！"),
@@ -156,7 +123,6 @@ _TEMPLATES = {
     "账单发票": "已收到关于“{subject}”的邮件，我正在核对相关金额与明细。\n如有疑问：【请填写】",
 }
 _DEFAULT_TEMPLATE = "您的邮件“{subject}”已收到。\n【请补充回复内容】"
-
 
 @mcp.tool()
 def draft_reply(
@@ -185,7 +151,6 @@ def draft_reply(
             )
         )
     return {"to": row["sender_address"], "subject": subject, "body": body}
-
 
 if __name__ == "__main__":
     mcp.run("stdio")

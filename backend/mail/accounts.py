@@ -9,7 +9,6 @@ from backend.mail.imap_sync import is_syncing, open_mailbox
 from backend.mail.providers import resolve_imap
 from backend.schemas import Account, AccountCreate, ApiError, ErrorCode, Workspace
 
-
 def add_account(payload: AccountCreate) -> Account:
     if active_workspace() == Workspace.DEMO:
         raise ApiError(ErrorCode.WORKSPACE_IS_DEMO, "演示模式下不能添加账号，请先退出演示")
@@ -35,7 +34,6 @@ def add_account(payload: AccountCreate) -> Account:
             secret_blob=dpapi.protect(secret),
         )
 
-
 def remove_account(account_id: str) -> None:
     """删除本地账号、邮件与附件；不触碰服务器上的邮件，已归档文件保留。"""
     with connect() as conn:
@@ -44,4 +42,7 @@ def remove_account(account_id: str) -> None:
         raise ApiError(ErrorCode.SYNC_ALREADY_RUNNING, "账号正在同步，请稍后再删除", {"account_id": account_id})
     with connect() as conn:
         accounts.delete_account(conn, account_id)
-    shutil.rmtree(paths.attachments_dir() / account_id, ignore_errors=True)
+    workspace = paths.workspace_dir()
+    folder = workspace / "attachments" / account_id
+    if folder.resolve() == workspace.resolve() / "attachments" / account_id:
+        shutil.rmtree(folder, ignore_errors=True)

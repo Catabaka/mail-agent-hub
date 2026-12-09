@@ -10,7 +10,6 @@ logger = logging.getLogger(__name__)
 MAX_PAGES = 30
 MAX_CHARS = 20000
 
-
 def extract_text(payload: bytes, content_type: str, filename: str) -> Optional[str]:
     if content_type != "application/pdf" and not filename.lower().endswith(".pdf"):
         return None

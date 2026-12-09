@@ -26,13 +26,11 @@ _CHARSET_ALIASES = {
 _MIME_TYPE = re.compile(r"^[\w.+-]+/[\w.+-]+$")
 _SURROGATE = re.compile(r"[\udc80-\udcff]")
 
-
 @dataclass
 class ParsedAttachment:
     filename: str
     content_type: str
     payload: bytes
-
 
 @dataclass
 class ParsedEmail:
@@ -46,7 +44,6 @@ class ParsedEmail:
     body_html: Optional[str]
     attachments: list[ParsedAttachment] = field(default_factory=list)
 
-
 def decode_bytes(data: bytes, charset: Optional[str] = None) -> str:
     """按声明编码解码；声明缺失或错误时依次尝试 UTF-8、GB18030。"""
     declared = (charset or "").strip().strip("\"'").lower()
@@ -59,16 +56,14 @@ def decode_bytes(data: bytes, charset: Optional[str] = None) -> str:
             continue
     try:
         return data.decode(candidates[0], errors="replace")
-    except LookupError:
+    except (LookupError, UnicodeError):
         return data.decode("utf-8", errors="replace")
-
 
 def _repair_8bit(value: str) -> str:
     """未做 RFC 2047 编码的原始 8 位头部（解析后表现为代理项）。"""
     if not _SURROGATE.search(value):
         return value
     return decode_bytes(value.encode("utf-8", "surrogateescape"))
-
 
 def decode_header_value(value: str) -> str:
     value = re.sub(r"\r?\n(?=[ \t])", "", _repair_8bit(value or ""))
@@ -87,16 +82,13 @@ def decode_header_value(value: str) -> str:
             out.append(decode_bytes(chunk, charset))
     return re.sub(r"[\r\n\x00]+", " ", "".join(out)).strip()
 
-
 def _raw_headers(message: Message, name: str) -> list[str]:
     wanted = name.lower()
     return [str(v) for k, v in message.raw_items() if k.lower() == wanted]
 
-
 def _raw_header(message: Message, name: str) -> str:
-    values = _raw_headers(message, name)
-    return values[0] if values else ""
-
+    wanted = name.lower()
+    return next((str(value) for key, value in message.raw_items() if key.lower() == wanted), "")
 
 def _addresses(message: Message, name: str) -> list[EmailAddress]:
     values = [re.sub(r"\r?\n(?=[ \t])", "", _repair_8bit(v)) for v in _raw_headers(message, name)]
@@ -108,7 +100,6 @@ def _addresses(message: Message, name: str) -> list[EmailAddress]:
             result.append(EmailAddress(name=display, address=address))
     return result
 
-
 def message_id_of(message: Message) -> str:
     """Message-ID；缺失时用若干稳定头部的哈希合成，保证重复同步可去重。"""
     value = decode_header_value(_raw_header(message, "Message-ID"))
@@ -119,7 +110,6 @@ def message_id_of(message: Message) -> str:
     )
     return f"<{hashlib.sha256(seed.encode('utf-8', 'replace')).hexdigest()[:32]}@{SYNTHETIC_ID_DOMAIN}>"
 
-
 def _date_of(message: Message) -> Optional[datetime]:
     try:
         parsed = parsedate_to_datetime(_raw_header(message, "Date"))
@@ -128,7 +118,6 @@ def _date_of(message: Message) -> Optional[datetime]:
     if parsed is None:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
 
 def _filename_of(part: Message) -> str:
     raw = [_raw_header(part, header) for header in ("Content-Disposition", "Content-Type")]
@@ -145,11 +134,9 @@ def _filename_of(part: Message) -> str:
         name = None
     return decode_header_value(str(name)) if name else ""
 
-
 def _content_type_of(part: Message) -> str:
     value = part.get_content_type()
     return value if _MIME_TYPE.match(value) else "application/octet-stream"
-
 
 class _Collector:
     def __init__(self) -> None:
@@ -185,7 +172,6 @@ class _Collector:
         elif content_type == "text/html":
             self.html.append(decode_bytes(payload, part.get_content_charset()))
 
-
 def parse_message(message: Message) -> ParsedEmail:
     collector = _Collector()
     collector.visit(message)
@@ -205,7 +191,6 @@ def parse_message(message: Message) -> ParsedEmail:
         body_html=body_html,
         attachments=collector.attachments,
     )
-
 
 def parse_bytes(raw: bytes) -> ParsedEmail:
     return parse_message(email.message_from_bytes(raw))

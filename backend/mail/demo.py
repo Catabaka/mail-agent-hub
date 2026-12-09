@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from pydantic import BaseModel, Field
+from mcp_servers._filesystem import is_link
 
 from backend.db import accounts, approvals, connect, emails, paths, use_workspace
 from backend.mail.hooks import run_post_ingest_hook
@@ -26,15 +27,8 @@ from backend.mail.ingest import store_email
 from backend.mail.parser import ParsedEmail, parse_bytes
 from backend.mail.providers import IMAP_PORT, resolve_imap
 from backend.schemas import (
-    DEMO_EMAIL_COUNT,
-    AccountProvider,
-    AIExtraction,
-    ApiError,
-    DemoImportResponse,
-    DemoResetResponse,
-    DemoStatus,
-    ErrorCode,
-    Workspace,
+    DEMO_EMAIL_COUNT, AccountProvider, AIExtraction, ApiError, DemoImportResponse, DemoResetResponse,
+    DemoStatus, ErrorCode, Workspace,
 )
 
 FIXTURES_DIR = paths.APP_ROOT / "fixtures" / "demo"
@@ -44,13 +38,11 @@ _WIPED_DIRS = ("attachments", "archive", "calendar", "drafts")
 _TABLES = ("approvals", "chat_messages", "chat_sessions", "rules", "email_ai", "attachments", "emails", "accounts")
 _lock = threading.RLock()
 
-
 class _ManifestAccount(BaseModel):
     key: str = Field(pattern=r"^[a-z0-9]+$")
     email: str
     display_name: str
     provider: AccountProvider
-
 
 class _ManifestEmail(BaseModel):
     file: str
@@ -59,11 +51,9 @@ class _ManifestEmail(BaseModel):
     is_read: bool = False
     expected: dict
 
-
 class _Manifest(BaseModel):
     accounts: list[_ManifestAccount]
     emails: list[_ManifestEmail]
-
 
 @dataclass
 class _Prepared:
@@ -74,7 +64,6 @@ class _Prepared:
     is_read: bool
     fixture_ai_json: str
 
-
 def render(text: str, today) -> str:
     """把 {{D+N}} / {{D-N}} 替换为相对导入日的日期。"""
 
@@ -83,7 +72,6 @@ def render(text: str, today) -> str:
         return (today + timedelta(days=days)).isoformat()
 
     return _PLACEHOLDER.sub(replace, text)
-
 
 def _prepare(fixtures_dir: Path, now: Optional[datetime]) -> tuple[list[_ManifestAccount], list[_Prepared]]:
     """读取并校验全部夹具。任何问题都在改动数据之前报错。"""
@@ -106,16 +94,11 @@ def _prepare(fixtures_dir: Path, now: Optional[datetime]) -> tuple[list[_Manifes
             expected = AIExtraction.model_validate_json(
                 render(json.dumps(entry.expected, ensure_ascii=False), today)
             )
-            prepared.append(
-                _Prepared(
-                    number=name.group(1),
-                    account_key=entry.account,
-                    parsed=parsed,
-                    date=now + timedelta(hours=entry.date_offset_hours),
-                    is_read=entry.is_read,
-                    fixture_ai_json=expected.model_dump_json(),
-                )
-            )
+            prepared.append(_Prepared(
+                number=name.group(1), account_key=entry.account, parsed=parsed,
+                date=now + timedelta(hours=entry.date_offset_hours),
+                is_read=entry.is_read, fixture_ai_json=expected.model_dump_json(),
+            ))
         if len({p.number for p in prepared}) != len(prepared):
             raise ValueError("夹具编号重复")
     except (OSError, ValueError) as exc:  # pydantic.ValidationError 是 ValueError 的子类
@@ -123,7 +106,6 @@ def _prepare(fixtures_dir: Path, now: Optional[datetime]) -> tuple[list[_Manifes
             ErrorCode.DEMO_FIXTURES_MISSING, "演示邮件缺失或损坏", {"reason": str(exc)[:500]}
         ) from exc
     return manifest.accounts, prepared
-
 
 def _load(demo_accounts: list[_ManifestAccount], prepared: list[_Prepared]) -> tuple[list[str], int, list[str]]:
     new_ids: list[str] = []
@@ -148,23 +130,24 @@ def _load(demo_accounts: list[_ManifestAccount], prepared: list[_Prepared]) -> t
                         is_demo=True,
                     )
                 account_ids[item.key] = existing.id
-        for item in prepared:
-            with connect() as conn:
-                email_id = store_email(
-                    conn,
-                    account_ids[item.account_key],
-                    item.parsed,
-                    date=item.date,
-                    is_read=item.is_read,
-                    email_id=f"eml_demo_{item.number}",
-                    fixture_ai_json=item.fixture_ai_json,
-                )
-            if email_id:
-                new_ids.append(email_id)
-            else:
-                skipped += 1
+            conn.commit()
+            for item in prepared:
+                # Commit each email as before, with one connection for the import.
+                with conn:
+                    email_id = store_email(
+                        conn,
+                        account_ids[item.account_key],
+                        item.parsed,
+                        date=item.date,
+                        is_read=item.is_read,
+                        email_id=f"eml_demo_{item.number}",
+                        fixture_ai_json=item.fixture_ai_json,
+                    )
+                if email_id:
+                    new_ids.append(email_id)
+                else:
+                    skipped += 1
     return new_ids, skipped, list(account_ids.values())
-
 
 def import_demo(fixtures_dir: Optional[Path] = None, now: Optional[datetime] = None) -> DemoImportResponse:
     """切换到演示工作区并导入；已导入的邮件跳过。"""
@@ -181,37 +164,19 @@ def import_demo(fixtures_dir: Optional[Path] = None, now: Optional[datetime] = N
         classification=classification,
     )
 
-
 def demo_status() -> DemoStatus:
     count = 0
     if paths.db_path(Workspace.DEMO).exists():
         with connect(Workspace.DEMO) as conn:
             count = emails.count_emails(conn)
-    return DemoStatus(
-        workspace=paths.stored_workspace(),
-        imported_count=count,
-        expected_count=DEMO_EMAIL_COUNT,
-        data_dir=str(paths.data_dir()),
-    )
-
+    return DemoStatus(workspace=paths.stored_workspace(), imported_count=count,
+                      expected_count=DEMO_EMAIL_COUNT, data_dir=str(paths.data_dir()))
 
 def exit_demo() -> DemoStatus:
     paths.set_active_workspace(Workspace.LIVE)
     return demo_status()
 
-
-# --- 重置 -------------------------------------------------------------------
-
-
-def _is_link(path: Path) -> bool:
-    """符号链接或 Windows 目录联接（重解析点）。"""
-    try:
-        info = os.lstat(path)
-    except OSError:
-        return False
-    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & reparse)
-
+# 重置
 
 def _retry(action: Callable[[], None], attempts: int = 10, delay: float = 0.1) -> bool:
     """Windows 上文件可能被短暂占用。成功返回 True。"""
@@ -225,13 +190,11 @@ def _retry(action: Callable[[], None], attempts: int = 10, delay: float = 0.1) -
             time.sleep(delay)
     return False
 
-
 def _in_use(path: Path) -> ApiError:
     return ApiError(ErrorCode.INTERNAL_ERROR, "演示文件被其他程序占用，请关闭后重试", {"path": str(path)})
 
-
 def _remove_tree(path: Path) -> None:
-    if _is_link(path):  # 只删链接本身，绝不进入目标
+    if is_link(path):  # 只删链接本身，绝不进入目标
         try:
             os.rmdir(path)
         except OSError:
@@ -254,30 +217,28 @@ def _remove_tree(path: Path) -> None:
     if not _retry(unlink):
         raise _in_use(path)
 
-
 def _demo_root() -> Path:
-    demo = paths.workspace_dir(Workspace.DEMO)
-    live = paths.workspace_dir(Workspace.LIVE)
-    if _is_link(demo) or (demo.exists() and live.exists() and os.path.samefile(demo, live)):
+    root = paths.data_dir()
+    demo, live = root / Workspace.DEMO.value, root / Workspace.LIVE.value
+    if is_link(demo) or (demo.exists() and live.exists() and os.path.samefile(demo, live)):
         raise ApiError(ErrorCode.INTERNAL_ERROR, "演示目录是链接或指向真实数据，已拒绝重置", {"path": str(demo)})
     return demo
 
-
 def _counts() -> tuple[int, int]:
-    if not paths.db_path(Workspace.DEMO).exists():
-        return 0, 0
     try:
+        if not paths.db_path(Workspace.DEMO).exists():
+            return 0, 0
         with connect(Workspace.DEMO) as conn:
             return emails.count_emails(conn), approvals.count_approvals(conn)
-    except sqlite3.DatabaseError:  # 损坏的演示库也应当能被重置
+    except (sqlite3.DatabaseError, ValueError):  # 损坏的演示库也应当能被重置
         return 0, 0
-
 
 def _wipe(demo: Path) -> list[str]:
     removed: list[Path] = []
     database = demo / "mailagent.db"
-    if database.exists():
-        if _retry(database.unlink):
+    if database.exists() or is_link(database):
+        removed_database = _retry(database.unlink)
+        if removed_database:
             for suffix in ("-wal", "-shm", "-journal"):
                 sidecar = demo / (database.name + suffix)
                 if not _retry(lambda p=sidecar: p.unlink()):
@@ -289,12 +250,11 @@ def _wipe(demo: Path) -> list[str]:
         removed.append(database)
     for name in _WIPED_DIRS:
         target = demo / name
-        if target.exists() or _is_link(target):
+        if target.exists() or is_link(target):
             _remove_tree(target)
             removed.append(target)
     root = paths.data_dir()
     return [str(p.relative_to(root)) for p in removed]
-
 
 def reset_demo(fixtures_dir: Optional[Path] = None, now: Optional[datetime] = None) -> DemoResetResponse:
     """清空演示工作区并重新导入；不切换当前工作区，不触碰 live。"""

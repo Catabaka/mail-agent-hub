@@ -14,57 +14,27 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from backend.agent import approval_flow, llm, orchestrator, pipeline, rule_engine
 from backend.agent.mcp_manager import BUILTIN_SERVER, get_manager, read_raw_config
 from backend.db import accounts, active_workspace, approvals, chat, connect, emails, rules, use_workspace
+from backend.db.connection import run_db
 from backend.schemas import (
-    ApiError,
-    Approval,
-    ApprovalCreate,
-    ApprovalDecision,
-    ApprovalList,
-    ApprovalListQuery,
-    ChatRequest,
-    ChatSessionDetail,
-    ChatSessionList,
-    ClassifyOneRequest,
-    ClassifyRequest,
-    ClassifyResponse,
-    EmailDetail,
-    ErrorCode,
-    LLMModelList,
-    LLMModelsRequest,
-    LLMSettings,
-    LLMSettingsUpdate,
-    LLMTestRequest,
-    LLMTestResult,
-    McpConfig,
-    McpServerList,
-    McpServerStatus,
-    McpServerToggle,
-    McpToolList,
-    McpToolListQuery,
-    ParsedRule,
-    Rule,
-    RuleCreate,
-    RuleList,
-    RuleParseRequest,
-    RuleParseResponse,
+    ApiError, Approval, ApprovalCreate, ApprovalDecision, ApprovalList, ApprovalListQuery, ChatRequest,
+    ChatSessionDetail, ChatSessionList, ClassifyOneRequest, ClassifyRequest, ClassifyResponse, EmailDetail,
+    ErrorCode, LLMModelList, LLMModelsRequest, LLMSettings, LLMSettingsUpdate, LLMTestRequest,
+    LLMTestResult, McpConfig, McpServerList, McpServerStatus, McpServerToggle, McpToolList,
+    McpToolListQuery, ParsedRule, Rule, RuleCreate, RuleList, RuleParseRequest, RuleParseResponse,
     RuleUpdate,
 )
 
 router = APIRouter(prefix="/api")
 
-
-# --- LLM 设置 -----------------------------------------------------------------
-
+# LLM 设置
 
 @router.get("/settings/llm", response_model=LLMSettings)
 def get_llm_settings():
     return llm.load_config().public()
 
-
 @router.put("/settings/llm", response_model=LLMSettings)
 def put_llm_settings(payload: LLMSettingsUpdate):
     return llm.update_settings(payload)
-
 
 @router.post("/settings/llm/models", response_model=LLMModelList)
 def list_llm_models(payload: Optional[LLMModelsRequest] = None):
@@ -72,7 +42,6 @@ def list_llm_models(payload: Optional[LLMModelsRequest] = None):
     payload = payload or LLMModelsRequest()
     base_url, api_key = llm.resolve_probe_credentials(payload.base_url, payload.api_key)
     return LLMModelList(items=llm.list_models(base_url, api_key))
-
 
 @router.post("/settings/llm/test", response_model=LLMTestResult)
 def test_llm_tool_calling(payload: Optional[LLMTestRequest] = None):
@@ -84,21 +53,16 @@ def test_llm_tool_calling(payload: Optional[LLMTestRequest] = None):
         raise ApiError(ErrorCode.LLM_NOT_CONFIGURED, "请先填写模型名称")
     return llm.test_tool_calling(base_url, api_key, model)
 
-
-# --- 分类 ---------------------------------------------------------------------
-
+# 分类
 
 @router.post("/emails/{email_id}/classify", response_model=EmailDetail)
 def classify_one(email_id: str, payload: Optional[ClassifyOneRequest] = None):
     with use_workspace(active_workspace()):
-        with connect() as conn:
-            emails.get_email_row(conn, email_id)
+        run_db(emails.get_email_row, email_id)
         result = pipeline.classify_emails([email_id], force=bool(payload and payload.force))
         if result.failures:
             raise ApiError(ErrorCode.LLM_REQUEST_FAILED, result.failures[0].error, {"email_id": email_id})
-        with connect() as conn:
-            return emails.get_email_detail(conn, email_id)
-
+        return run_db(emails.get_email_detail, email_id)
 
 @router.post("/classify", response_model=ClassifyResponse)
 def classify_batch(payload: Optional[ClassifyRequest] = None):
@@ -112,14 +76,11 @@ def classify_batch(payload: Optional[ClassifyRequest] = None):
                 email_ids = emails.list_email_ids(conn, payload.account_id)
         return pipeline.classify_emails(email_ids, force=payload.force)
 
-
-# --- 规则 ---------------------------------------------------------------------
-
+# 规则
 
 def _parameters(schema: dict[str, Any]) -> str:
     required = set(schema.get("required") or [])
     return ", ".join(name if name in required else f"{name}?" for name in schema.get("properties") or {})
-
 
 def _parse(natural_text: str) -> RuleParseResponse:
     connected = [
@@ -127,7 +88,6 @@ def _parse(natural_text: str) -> RuleParseResponse:
         for t in get_manager().tools()
     ]
     return rule_engine.parse_rule(natural_text, llm.load_config(), rule_engine.merge_tools(connected))
-
 
 def _check_actions(parsed: Optional[ParsedRule]) -> None:
     if parsed and any(action.server == BUILTIN_SERVER for action in parsed.mcp_actions):
@@ -138,64 +98,42 @@ def _check_actions(parsed: Optional[ParsedRule]) -> None:
             {"errors": [{"loc": ["body", "parsed", "mcp_actions"], "msg": message, "type": "value_error"}]},
         )
 
-
 @router.post("/rules/parse", response_model=RuleParseResponse)
 def parse_rule(payload: RuleParseRequest):
     return _parse(payload.natural_text)
 
-
 @router.get("/rules", response_model=RuleList)
 def list_rules():
-    with connect() as conn:
-        return RuleList(items=rules.list_rules(conn))
-
+    return RuleList(items=run_db(rules.list_rules))
 
 @router.post("/rules", response_model=Rule, status_code=201)
 def create_rule(payload: RuleCreate):
     _check_actions(payload.parsed)
     with use_workspace(active_workspace()):
         parsed = payload.parsed or _parse(payload.natural_text).parsed
-        with connect() as conn:
-            return rules.create_rule(
-                conn, payload.natural_text, parsed, enabled=payload.enabled, priority=payload.priority
-            )
-
+        return run_db(rules.create_rule, payload.natural_text, parsed, enabled=payload.enabled, priority=payload.priority)
 
 @router.get("/rules/{rule_id}", response_model=Rule)
 def get_rule(rule_id: str):
-    with connect() as conn:
-        return rules.get_rule(conn, rule_id)
-
+    return run_db(rules.get_rule, rule_id)
 
 @router.patch("/rules/{rule_id}", response_model=Rule)
 def patch_rule(rule_id: str, payload: RuleUpdate):
     _check_actions(payload.parsed)
     with use_workspace(active_workspace()):
-        with connect() as conn:
-            rules.get_rule(conn, rule_id)  # 先报 404，别为不存在的规则调用 LLM
+        run_db(rules.get_rule, rule_id)  # 先报 404，别为不存在的规则调用 LLM
+        updates = payload.model_dump(exclude={"parsed"})
         parsed = payload.parsed
         if parsed is None and payload.natural_text is not None:
             parsed = _parse(payload.natural_text).parsed
-        with connect() as conn:
-            return rules.update_rule(
-                conn,
-                rule_id,
-                natural_text=payload.natural_text,
-                parsed=parsed,
-                enabled=payload.enabled,
-                priority=payload.priority,
-            )
-
+        return run_db(rules.update_rule, rule_id, parsed=parsed, **updates)
 
 @router.delete("/rules/{rule_id}", status_code=204)
 def delete_rule(rule_id: str):
-    with connect() as conn:
-        rules.delete_rule(conn, rule_id)
+    run_db(rules.delete_rule, rule_id)
     return Response(status_code=204)
 
-
-# --- Agent 对话 ---------------------------------------------------------------
-
+# Agent 对话
 
 @router.post("/agent/chat")
 async def agent_chat(payload: ChatRequest):
@@ -206,33 +144,24 @@ async def agent_chat(payload: ChatRequest):
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
-
 @router.get("/agent/sessions", response_model=ChatSessionList)
 def list_sessions():
-    with connect() as conn:
-        return ChatSessionList(items=chat.list_sessions(conn))
-
+    return ChatSessionList(items=run_db(chat.list_sessions))
 
 @router.get("/agent/sessions/{session_id}", response_model=ChatSessionDetail)
 def get_session(session_id: str):
-    with connect() as conn:
-        return chat.get_session_detail(conn, session_id)
-
+    return run_db(chat.get_session_detail, session_id)
 
 @router.delete("/agent/sessions/{session_id}", status_code=204)
 def delete_session(session_id: str):
-    with connect() as conn:
-        chat.delete_session(conn, session_id)
+    run_db(chat.delete_session, session_id)
     return Response(status_code=204)
 
-
-# --- MCP ----------------------------------------------------------------------
-
+# MCP
 
 @router.get("/mcp/config", responses={200: {"model": McpConfig}})
 def get_mcp_config():
     return JSONResponse(read_raw_config())  # 磁盘原文结构，不补默认值、不展开变量
-
 
 @router.put("/mcp/config", responses={200: {"model": McpConfig}})
 async def put_mcp_config(request: Request):
@@ -242,46 +171,35 @@ async def put_mcp_config(request: Request):
         raise ApiError(ErrorCode.MCP_CONFIG_INVALID, "请求体不是合法的 JSON") from None
     return JSONResponse(await get_manager().replace_config(raw))
 
-
 @router.get("/mcp/servers", response_model=McpServerList)
 async def list_mcp_servers():
     return get_manager().statuses()
-
 
 @router.patch("/mcp/servers/{server_name}", response_model=McpServerStatus)
 async def toggle_mcp_server(server_name: str, payload: McpServerToggle):
     return await get_manager().set_enabled(server_name, payload.enabled)
 
-
 @router.get("/mcp/tools", response_model=McpToolList)
 async def list_mcp_tools(query: Annotated[McpToolListQuery, Query()]):
     return McpToolList(items=get_manager().tools(query.server))
 
-
-# --- 审批 ---------------------------------------------------------------------
-
+# 审批
 
 @router.get("/approvals", response_model=ApprovalList)
 def list_approvals(query: Annotated[ApprovalListQuery, Query()]):
-    with connect() as conn:
-        return approvals.list_approvals(conn, query)
-
+    return run_db(approvals.list_approvals, query)
 
 @router.post("/approvals", response_model=Approval, status_code=201)
 async def create_approval(payload: ApprovalCreate):
     return await approval_flow.create_manual(payload)
 
-
 @router.get("/approvals/{approval_id}", response_model=Approval)
 def get_approval(approval_id: str):
-    with connect() as conn:
-        return approvals.get_approval(conn, approval_id)
-
+    return run_db(approvals.get_approval, approval_id)
 
 @router.post("/approvals/{approval_id}/approve", response_model=Approval)
 async def approve(approval_id: str, payload: Optional[ApprovalDecision] = None):
     return await approval_flow.approve(approval_id, payload.note if payload else None)
-
 
 @router.post("/approvals/{approval_id}/reject", response_model=Approval)
 async def reject(approval_id: str, payload: Optional[ApprovalDecision] = None):

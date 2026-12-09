@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from backend.db import emails
+from backend.db.util import from_db_time
 from backend.schemas import EmailAddress
-
 
 @dataclass(frozen=True)
 class MailView:
@@ -26,26 +26,19 @@ class MailView:
     attachment_text: str = ""
     fixture_ai_json: Optional[str] = field(default=None, repr=False)
 
-
 def format_address(address: EmailAddress) -> str:
     return f"{address.name} <{address.address}>"
 
-
 def load(conn: sqlite3.Connection, email_id: str) -> MailView:
-    detail = emails.get_email_detail(conn, email_id)  # 不存在时抛 EMAIL_NOT_FOUND
-    row = emails.get_email_row(conn, email_id)
-    texts = [a["extracted_text"] for a in emails.list_attachment_rows(conn, email_id) if a["extracted_text"]]
+    return from_rows(emails.get_email_row(conn, email_id), emails.list_attachment_rows(conn, email_id))
+
+def from_rows(row: sqlite3.Row, attachments: list[sqlite3.Row]) -> MailView:
     return MailView(
-        id=detail.id,
-        account_id=detail.account_id,
-        subject=detail.subject,
-        sender=detail.sender,
-        date=detail.date,
-        body_text=detail.body_text,
-        body_html=detail.body_html,
-        to=tuple(detail.to),
-        cc=tuple(detail.cc),
-        attachment_names=tuple(a.filename for a in detail.attachments),
-        attachment_text="\n".join(texts),
+        id=row["id"], account_id=row["account_id"], subject=row["subject"],
+        sender=EmailAddress(name=row["sender_name"], address=row["sender_address"]),
+        date=from_db_time(row["date"]), body_text=row["body_text"], body_html=row["body_html"],
+        to=tuple(emails.decode_addresses(row["to_json"])), cc=tuple(emails.decode_addresses(row["cc_json"])),
+        attachment_names=tuple(a["filename"] for a in attachments),
+        attachment_text="\n".join(a["extracted_text"] for a in attachments if a["extracted_text"]),
         fixture_ai_json=row["fixture_ai_json"],
     )

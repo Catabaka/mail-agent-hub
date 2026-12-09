@@ -14,11 +14,9 @@ PostIngestHook = Callable[[list[str]], ClassifyResponse]
 
 _hook: Optional[PostIngestHook] = None
 
-
 def set_post_ingest_hook(hook: Optional[PostIngestHook]) -> None:
     global _hook
     _hook = hook
-
 
 def run_post_ingest_hook(email_ids: list[str], workspace: Workspace) -> Optional[ClassifyResponse]:
     """未接入或回调失败时返回 None；邮件保持 pending，可稍后重新分类。"""

@@ -11,7 +11,6 @@ from backend.schemas import Workspace
 
 logger = logging.getLogger(__name__)
 
-
 def _recover() -> None:
     init_db()
     for workspace in Workspace:  # 两个工作区的库都要恢复，但不为此新建库
@@ -21,12 +20,10 @@ def _recover() -> None:
             if interrupted:
                 logger.warning("%s 工作区有 %d 条审批在上次运行中被打断，已置为 failed", workspace.value, interrupted)
 
-
 async def startup() -> None:
     _recover()
     ensure_config()
     await get_manager().start()
-
 
 async def shutdown() -> None:
     await approval_flow.wait_idle()
