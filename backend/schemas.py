@@ -1,4 +1,4 @@
-"""MailAgent Hub 公共契约模型（版本 1.4.0）。
+"""MailAgent Hub 公共契约模型（版本 1.5.0）。
 
 与 contracts/api.md 一一对应；行为语义见 SPEC.md。
 并行开发分支只读引用本文件：缺字段请停下上报，不要自行修改。
@@ -17,7 +17,7 @@ from pydantic import (
     StringConstraints, model_validator,
 )
 
-CONTRACT_VERSION = "1.4.0"
+CONTRACT_VERSION = "1.5.0"
 DEMO_EMAIL_COUNT = 20
 
 class ContractModel(BaseModel):
@@ -179,6 +179,8 @@ class ErrorCode(str, Enum):
     LLM_NOT_CONFIGURED = "LLM_NOT_CONFIGURED", 409
     LLM_REQUEST_FAILED = "LLM_REQUEST_FAILED", 502
     SESSION_NOT_FOUND = "SESSION_NOT_FOUND", 404
+    ARTIFACT_NOT_FOUND = "ARTIFACT_NOT_FOUND", 404
+    ARTIFACT_OPEN_FAILED = "ARTIFACT_OPEN_FAILED", 500
     MCP_CONFIG_INVALID = "MCP_CONFIG_INVALID", 422
     MCP_SERVER_NOT_FOUND = "MCP_SERVER_NOT_FOUND", 404
     MCP_TOOL_NOT_FOUND = "MCP_TOOL_NOT_FOUND", 404

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { AlertTriangle, Check, CircleDashed, Mail, RefreshCw, ShieldCheck, ShieldQuestion, X } from "lucide-react";
+import { AlertTriangle, Check, CircleDashed, ExternalLink, FolderOpen, Mail, RefreshCw, ShieldCheck, ShieldQuestion, X } from "lucide-react";
 import type { Approval, ApprovalOrigin, ApprovalStatus } from "../api/types";
+import { api, errorMessage } from "../api/client";
 import { cx, formatShort } from "../lib/format";
 import type { Tone } from "../lib/format";
 import { plainReason } from "../lib/markdown";
@@ -17,6 +18,18 @@ const TOOL_LABEL: Record<string, string> = {
 };
 
 export const toolLabel = (server: string, tool: string): string => TOOL_LABEL[`${server}.${tool}`] ?? "";
+
+function artifactLabel(approval: Approval): string | null {
+  if (approval.status !== "executed") return null;
+  const result = approval.result?.structured;
+  if (approval.server === "file_archiver" && approval.tool === "archive_attachments" && typeof result?.directory === "string" && result.directory) {
+    return "打开归档目录";
+  }
+  if (approval.server === "calendar_ics" && approval.tool === "create_event" && typeof result?.path === "string" && result.path.toLowerCase().endsWith(".ics")) {
+    return "打开日程文件";
+  }
+  return null;
+}
 
 const ORIGIN_LABEL: Record<ApprovalOrigin, string> = { agent: "Agent 提议", rule: "规则触发", manual: "手动发起" };
 
@@ -50,11 +63,25 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
   const [armed, setArmed] = useState(false);
   const [argsOpen, setArgsOpen] = useState(approval.status === "pending");
   const [detailOpen, setDetailOpen] = useState(false);
+  const [openingArtifact, setOpeningArtifact] = useState(false);
+  const [artifactError, setArtifactError] = useState<string | null>(null);
   const { status } = approval;
   const pending = status === "pending";
   const sending = approval.server === "mail_actions" && approval.tool === "send_reply";
   const label = toolLabel(approval.server, approval.tool);
   const { icon: Icon, color } = STATUS[status];
+  const artifact = artifactLabel(approval);
+  const openArtifact = async () => {
+    setOpeningArtifact(true);
+    setArtifactError(null);
+    try {
+      await api.openApprovalArtifact(approval.id);
+    } catch (error) {
+      setArtifactError(errorMessage(error));
+    } finally {
+      setOpeningArtifact(false);
+    }
+  };
 
   // 真实发信需要点两次：第一次只是“上膛”，失焦即解除
   const approve = () => (sending && !armed ? setArmed(true) : (setArmed(false), void decide(approval.id, "approve")));
@@ -112,6 +139,13 @@ export function ApprovalCard({ approval: initial, compact }: { approval: Approva
               <Check className="size-3.5" />
               执行完成{approval.executed_at ? ` · ${formatShort(approval.executed_at)}` : ""}
             </div>
+            {artifact && (
+              <Button size="sm" busy={openingArtifact} onClick={() => void openArtifact()}
+                icon={approval.server === "file_archiver" ? <FolderOpen className="size-3.5" /> : <ExternalLink className="size-3.5" />}>
+                {artifact}
+              </Button>
+            )}
+            {artifactError && <Notice tone="danger"><span role="alert">{artifactError}</span></Notice>}
             {approval.result?.structured ? (
               <>
                 <KeyValues data={approval.result.structured} />

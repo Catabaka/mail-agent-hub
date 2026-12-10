@@ -26,6 +26,7 @@ interface DataState {
   health: Health | null;
   online: boolean | null;
   accounts: Account[];
+  accountsLoaded: boolean;
   stats: CategoryStats | null;
   llm: LLMSettings | null;
   /** 最近一次「检测工具调用」的结果，只保存在内存里；key = `${base_url}|${model}` */
@@ -65,9 +66,9 @@ interface DataState {
   updateEmail: (id: string, patch: EmailUpdate) => Promise<void>;
   classifyOne: (id: string, force: boolean) => Promise<void>;
   classifyAll: (force: boolean) => Promise<void>;
-  importDemo: () => Promise<void>;
+  importDemo: () => Promise<boolean>;
   resetDemo: () => Promise<void>;
-  exitDemo: () => Promise<void>;
+  exitDemo: () => Promise<boolean>;
   createAccount: (body: AccountCreate) => Promise<Account | null>;
   deleteAccount: (id: string) => Promise<void>;
   syncAccount: (id: string) => Promise<void>;
@@ -129,6 +130,7 @@ export const useData = create<DataState>((set, get) => {
     health: null,
     online: null,
     accounts: [],
+    accountsLoaded: false,
     stats: null,
     llm: null,
     toolCheck: null,
@@ -166,7 +168,7 @@ export const useData = create<DataState>((set, get) => {
     refreshAccounts: () =>
       attempt("加载账号失败", async () => {
         const { items } = await api.listAccounts();
-        set({ accounts: items });
+        set({ accounts: items, accountsLoaded: true });
         for (const account of items) if (account.sync_state === "running" && !get().syncing[account.id]) void get().syncAccount(account.id);
       }),
 
@@ -284,11 +286,12 @@ export const useData = create<DataState>((set, get) => {
     },
 
     importDemo: async () => {
-      await withBusy("import", async () => {
+      return (await withBusy("import", async () => {
         const { imported, classification: cls } = await api.demoImport();
         await switchWorkspace();
         toast.ok(imported > 0 ? `已导入 ${imported} 封演示邮件${cls ? `，AI 分类 ${cls.succeeded} 封` : ""}` : "演示邮件已在工作区中（跳过重复导入）");
-      });
+        return true;
+      })) === true;
     },
 
     resetDemo: async () => {
@@ -303,11 +306,12 @@ export const useData = create<DataState>((set, get) => {
     },
 
     exitDemo: async () => {
-      await withBusy("exit-demo", async () => {
+      return (await withBusy("exit-demo", async () => {
         await api.demoExit();
         await switchWorkspace();
         toast.info("已回到真实邮箱工作区");
-      });
+        return true;
+      })) === true;
     },
 
     createAccount: async (body) => {

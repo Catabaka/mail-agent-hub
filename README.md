@@ -15,7 +15,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 | 前端 | React 19 + Vite + Tailwind CSS v4 + TypeScript（`frontend/`） |
 | 后端 | FastAPI + SQLite + `imap-tools` + `mcp`（`backend/`），只监听 `127.0.0.1` |
 | MCP | 3 个内置 stdio Server（`mcp_servers/`：邮件检索、日程 .ics、附件归档），可再接 http / sse 远程 Server |
-| 契约 | `contracts/api.md`（47 个接口，版本 1.4.0）、`backend/schemas.py`、`SPEC.md` |
+| 契约 | `contracts/api.md`（48 个接口，版本 1.5.0）、`backend/schemas.py`、`SPEC.md` |
 
 前端构建后由 FastAPI 同源托管（`frontend/dist`），页面只访问相对路径 `/api`，没有跨域。
 
@@ -115,7 +115,7 @@ cd frontend; npm test                        # 前端单元测试（SSE 解析�
 cd frontend; npm run build                   # 类型检查 + 生产构建，必须零错误
 ```
 
-`tests/test_frontend_contract.py` 会把前端 API 客户端逐条对照 `contracts/api.md` 的 47 个接口与 `backend/schemas.py` 的字段；`tests/test_desktop.py` 会真的拉起桌面后端并验证优雅退出与强杀后无 MCP 子进程残留。
+`tests/test_frontend_contract.py` 会把前端 API 客户端逐条对照 `contracts/api.md` 的 48 个接口与 `backend/schemas.py` 的字段；`tests/test_desktop.py` 会真的拉起桌面后端并验证优雅退出与强杀后无 MCP 子进程残留。
 
 ## 已知限制
 

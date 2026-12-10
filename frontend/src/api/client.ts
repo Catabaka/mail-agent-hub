@@ -1,4 +1,4 @@
-// HTTP 客户端：覆盖 contracts/api.md v1.4.0 的 47 个接口。
+// HTTP 客户端：覆盖 contracts/api.md v1.5.0 的 48 个接口。
 // 约定：每个接口只通过 request / openStream / fileUrl 的“字面量方法 + 路径”调用，
 // tests/test_frontend_contract.py 会逐条对照接口总表，漏接或多接都会失败。
 // 一律使用相对路径 /api：生产由 FastAPI 同源托管，开发由 Vite 代理。
@@ -129,6 +129,7 @@ export const api = {
   getApproval: (approvalId: string) => request<T.Approval>("GET", `/api/approvals/${seg(approvalId)}`),
   approve: (approvalId: string, body?: T.ApprovalDecision) => request<T.Approval>("POST", `/api/approvals/${seg(approvalId)}/approve`, { body }),
   reject: (approvalId: string, body?: T.ApprovalDecision) => request<T.Approval>("POST", `/api/approvals/${seg(approvalId)}/reject`, { body }),
+  openApprovalArtifact: (approvalId: string) => request<void>("POST", `/api/approvals/${seg(approvalId)}/artifacts/open`),
 
   // 草稿
   listDrafts: (sent = false) => request<T.DraftList>("GET", "/api/drafts", { query: { sent } }),

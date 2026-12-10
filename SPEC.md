@@ -1,6 +1,6 @@
 # MailAgent Hub — 产品与技术规格（SPEC）
 
-> 契约版本 `1.4.0`（变更记录见 §14）
+> 契约版本 `1.5.0`（变更记录见 §14）
 >
 > | 真源 | 管什么 |
 > |---|---|
@@ -314,6 +314,8 @@ Windows 端本地优先的个人邮件自动化中枢：多邮箱聚合 + AI 识
 5. 批准时目标 Server 未启用或连不上：返回错误，记录**保持 `pending`**。
 6. 启动时遗留的 `approved` 记录置为 `failed`（`error = "interrupted"`），**绝不自动重放**。
 
+已执行的归档和日程审批卡片分别提供「打开归档目录」与「打开日程文件」。点击后由后端校验当前工作区内的产物，再交给 Windows 资源管理器或默认应用。
+
 ## 10. 演示模式
 
 - **一键导入**：切换到 `demo` 工作区，从 `fixtures/demo/` 导入 20 封 `.eml`（按 `Message-ID` 去重，可重复点击），触发分类流水线。
@@ -420,6 +422,7 @@ Wave 2 在 `backend/main.py` 中执行 `set_post_ingest_hook(classify_emails)`�
 
 ## 14. 变更记录
 
+- `1.5.0`：新增 `POST /api/approvals/{approval_id}/artifacts/open`（api.md #48），可从已执行审批卡片打开本地归档目录或日程文件。
 - `1.4.0`（第 4 轮后小改动）：新增 `POST /api/settings/llm/test`（api.md #47，`LLMTestRequest` / `LLMTestResult`），LLM 设置弹窗据此提供「检测工具调用」；起因是个别中转端点忽略 `tools`，Agent 会谎称“没有工具”。其余接口、错误码与数据库表结构未变。
 - `1.3.0`（第 4 轮后小改动）：新增 `POST /api/settings/llm/models`（api.md #46，`LLMModelsRequest` / `LLMModel` / `LLMModelList`），LLM 设置弹窗据此提供「获取模型」。其余接口、错误码与数据库表结构未变。
 - `1.2.0`（第 3 轮开发）：新增草稿与发信 HTTP 接口（api.md §11，#41–#45）与错误码 `DRAFT_NOT_FOUND` `DRAFT_ALREADY_SENT` `MAIL_SEND_FAILED`；内置 Agent 增加需审批的 `mail_actions.save_draft` / `send_reply`（§7、§13，放宽了 1.1.0 的“Agent 不提供发信能力”）；`mail_actions` 为 MCP 配置保留名；分类增加本地降噪前置过滤（§5.1）；明确 `settings.json` 与 `logs\` 目录（§3.3）；`POST /api/classify` 增加 `ACCOUNT_NOT_FOUND`；测试文件为 `tests/test_agent_engine.py`。数据库表结构未变。

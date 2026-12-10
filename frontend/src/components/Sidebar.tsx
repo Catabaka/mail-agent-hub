@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Bot, ChevronDown, Cpu, Download, Inbox, LogOut, Plug, Plus, RefreshCw, Sparkles, Trash2, Workflow } from "lucide-react";
+import { Bot, ChevronDown, Cpu, Compass, Download, Inbox, LogOut, Plug, Plus, RefreshCw, Sparkles, Trash2, Workflow } from "lucide-react";
 import { CATEGORIES } from "../api/types";
 import type { Account } from "../api/types";
 import { cx, formatShort } from "../lib/format";
@@ -180,6 +180,7 @@ export function Sidebar() {
 
       <div className="border-t border-line px-2 py-2">
         <SectionTitle>自动化与模型</SectionTitle>
+        <Row onClick={() => openDialog("onboarding")} icon={<Compass className="size-3.5" />} label="新手引导" sub="查看演示与设置步骤" />
         <Row onClick={() => openDialog("rules")} icon={<Workflow className="size-3.5" />} label="自然语言规则" sub={automation.rulesTotal ? `${automation.rulesEnabled}/${automation.rulesTotal} 条已启用` : "用一句话创建自动化"} />
         <Row onClick={() => openDialog("mcp")} icon={<Plug className="size-3.5" />} label="MCP 插件配置" sub={automation.mcpTotal ? `${automation.mcpConnected}/${automation.mcpTotal} 个已连接` : "未加载"} />
         <Row

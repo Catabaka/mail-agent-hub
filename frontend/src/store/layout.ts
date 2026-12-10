@@ -6,6 +6,19 @@ import type { ColumnKey, Prefs } from "../lib/layout";
 // 这是前端唯一使用 localStorage 的地方，只存分栏宽度与折叠状态（纯数字和布尔值）；
 // 任何凭证、邮件内容都不得写进来（tests/test_frontend_contract.py 会检查）。
 const STORAGE_KEY = "mailagent.layout.v1";
+const ONBOARDING_KEY = "mailagent.onboarding.done.v1";
+
+export function hasCompletedOnboarding(): boolean {
+  try { return window.localStorage.getItem(ONBOARDING_KEY) === "1"; } catch { return false; }
+}
+
+export function completeOnboarding(): void {
+  try { window.localStorage.setItem(ONBOARDING_KEY, "1"); } catch { /* unavailable storage */ }
+}
+
+export function shouldAutoOpenOnboarding(done: boolean, llmConfigured: boolean | null, workspace: "live" | "demo" | null, accountCount: number | null): boolean {
+  return !done && (llmConfigured === false || (workspace === "live" && accountCount === 0));
+}
 
 function load(): Prefs {
   try {

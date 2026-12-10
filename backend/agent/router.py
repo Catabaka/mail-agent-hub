@@ -1,4 +1,4 @@
-"""Agent 模块的 HTTP 接口（contracts/api.md #2–#3、#19–#40、#46–#47）。
+"""Agent 模块的 HTTP 接口（contracts/api.md #2–#3、#19–#40、#46–#48）。
 
 错误以 ApiError 抛出，由应用层（backend/main.py）的异常处理器格式化。
 """
@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import re
+from pathlib import Path
 from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Query, Request, Response
@@ -15,8 +18,10 @@ from backend.agent import approval_flow, llm, orchestrator, pipeline, rule_engin
 from backend.agent.mcp_manager import BUILTIN_SERVER, get_manager, read_raw_config
 from backend.db import accounts, active_workspace, approvals, chat, connect, emails, rules, use_workspace
 from backend.db.connection import run_db
+from backend.db.paths import workspace_dir
+from mcp_servers._filesystem import ensure_inside, is_link
 from backend.schemas import (
-    ApiError, Approval, ApprovalCreate, ApprovalDecision, ApprovalList, ApprovalListQuery, ChatRequest,
+    ApiError, Approval, ApprovalCreate, ApprovalDecision, ApprovalList, ApprovalListQuery, ApprovalStatus, ChatRequest,
     ChatSessionDetail, ChatSessionList, ClassifyOneRequest, ClassifyRequest, ClassifyResponse, EmailDetail,
     ErrorCode, LLMModelList, LLMModelsRequest, LLMSettings, LLMSettingsUpdate, LLMTestRequest,
     LLMTestResult, McpConfig, McpServerList, McpServerStatus, McpServerToggle, McpToolList,
@@ -184,6 +189,62 @@ async def list_mcp_tools(query: Annotated[McpToolListQuery, Query()]):
     return McpToolList(items=get_manager().tools(query.server))
 
 # 审批
+
+_ARTIFACT_TOOLS = {
+    ("file_archiver", "archive_attachments"): ("directory", "archive"),
+    ("calendar_ics", "create_event"): ("path", "calendar"),
+}
+
+
+def _approval_artifact(approval: Approval) -> tuple[Path, str]:
+    spec = _ARTIFACT_TOOLS.get((approval.server, approval.tool))
+    if approval.status != ApprovalStatus.EXECUTED or spec is None:
+        raise ApiError(ErrorCode.APPROVAL_INVALID_STATE, "该审批没有可打开的已执行产物")
+    field, directory = spec
+    data = approval.result.structured if approval.result else None
+    raw = data.get(field) if data else None
+    missing = ApiError(ErrorCode.ARTIFACT_NOT_FOUND, "本地产物已丢失或不允许打开")
+    if not isinstance(raw, str) or not raw:
+        raise missing
+    try:
+        candidate = Path(raw)
+        # 只接受本地普通绝对路径。驱动器冒号合法，其余冒号（包括 ADS）一律拒绝。
+        if not candidate.is_absolute() or raw.startswith(("\\\\", "//")) or (
+            candidate.drive and not re.fullmatch(r"[A-Za-z]:", candidate.drive)
+        ):
+            raise ValueError("not a local absolute path")
+        base = workspace_dir().resolve(strict=True) / directory
+        relative = candidate.relative_to(base)
+        if len(relative.parts) != 1:
+            raise ValueError("unexpected artifact location")
+        for part in relative.parts:
+            if part in (".", "..") or part.endswith((" ", ".")) or any(c in part for c in ':<>"|?*'):
+                raise ValueError("unsupported path component")
+        if is_link(base) or is_link(candidate):
+            raise ValueError("reparse point")
+        resolved = ensure_inside(base, candidate.resolve(strict=True))
+        if directory == "archive" and resolved.is_dir():
+            return resolved, "explore"
+        if directory == "calendar" and resolved.suffix.lower() == ".ics" and resolved.is_file():
+            return resolved, "open"
+    except (OSError, RuntimeError, ValueError):
+        raise missing from None
+    raise missing
+
+
+@router.post("/approvals/{approval_id}/artifacts/open", status_code=204)
+def open_approval_artifact(approval_id: str):
+    approval = run_db(approvals.get_approval, approval_id)
+    path, operation = _approval_artifact(approval)
+    launch = getattr(os, "startfile", None)
+    if launch is None:
+        raise ApiError(ErrorCode.ARTIFACT_OPEN_FAILED, "只能在 Windows 上打开本地产物")
+    try:
+        launch(str(path), operation)
+    except OSError:
+        raise ApiError(ErrorCode.ARTIFACT_OPEN_FAILED, "Windows 无法打开本地产物，请检查默认应用设置") from None
+    return Response(status_code=204)
+
 
 @router.get("/approvals", response_model=ApprovalList)
 def list_approvals(query: Annotated[ApprovalListQuery, Query()]):

@@ -39,9 +39,9 @@ def _client_endpoints() -> list[tuple[str, str]]:
     return found
 
 
-def test_client_covers_exactly_the_47_documented_endpoints():
+def test_client_covers_exactly_the_48_documented_endpoints():
     documented = _doc_endpoints()
-    assert len(documented) == 47, "接口总表应有 47 行"
+    assert len(documented) == 48, "接口总表应有 48 行"
     used = _client_endpoints()
     assert sorted(used) == sorted(documented), (
         f"前端漏接：{sorted(set(documented) - set(used))}；前端多接：{sorted(set(used) - set(documented))}"

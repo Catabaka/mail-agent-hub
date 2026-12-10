@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { errorMessage, isAbort } from "../api/client";
 
-export type DialogName = "mcp" | "rules" | "llm" | "account";
+export type DialogName = "mcp" | "rules" | "llm" | "account" | "onboarding";
 export type RightTab = "chat" | "approvals";
 
 export interface Toast {

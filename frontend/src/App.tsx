@@ -6,7 +6,7 @@ import type { ColumnKey } from "./lib/layout";
 import { cx } from "./lib/format";
 import { useChat } from "./store/chat";
 import { useData } from "./store/data";
-import { resizeTo, useColumns, useLayout } from "./store/layout";
+import { hasCompletedOnboarding, resizeTo, shouldAutoOpenOnboarding, useColumns, useLayout } from "./store/layout";
 import { useUi } from "./store/ui";
 import { EmailDetail } from "./components/EmailDetail";
 import { EmailList } from "./components/EmailList";
@@ -21,19 +21,31 @@ const DIALOGS = {
   rules: lazy(() => import("./dialogs/RulesDialog")),
   llm: lazy(() => import("./dialogs/LlmDialog")),
   account: lazy(() => import("./dialogs/AccountDialog")),
+  onboarding: lazy(() => import("./dialogs/OnboardingDialog")),
 };
 
 function useBootstrap() {
   const epoch = useData((s) => s.epoch);
   useEffect(() => {
-    void useData.getState().init().then(useChat.getState().loadSessions);
+    let active = true;
+    void useData.getState().init().then(() => {
+      if (!active) return;
+      void useChat.getState().loadSessions();
+      const { online, health, epoch, accounts, accountsLoaded } = useData.getState();
+      const ui = useUi.getState();
+      if (!online || !health || epoch > 0 || ui.busy.reset || ui.dialog) return;
+      const realCount = accountsLoaded ? accounts.filter((account) => !account.is_demo).length : null;
+      if (shouldAutoOpenOnboarding(hasCompletedOnboarding(), health.llm_configured, health.workspace, realCount)) {
+        ui.openDialog("onboarding");
+      }
+    });
     // 心跳与审批轮询（规则在后台同步时也会产生待审批动作）
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void useData.getState().refreshHealth();
       void useData.getState().refreshApprovals();
     }, 6000);
-    return () => window.clearInterval(timer);
+    return () => { active = false; window.clearInterval(timer); };
   }, []);
   // 工作区切换 / 演示重置后清空对话
   useEffect(() => {

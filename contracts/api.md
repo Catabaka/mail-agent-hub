@@ -1,6 +1,6 @@
 # MailAgent Hub — HTTP / SSE 接口契约
 
-> 版本 `1.4.0`（变更记录见 `SPEC.md` §14）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
+> 版本 `1.5.0`（变更记录见 `SPEC.md` §14）。模型定义见 `backend/schemas.py`，行为语义见 `SPEC.md`。
 >
 > 代码块标注 ```` ```json ModelName ```` 表示该示例必须能通过同名 Pydantic 模型校验。
 > “归属”指实现该接口的模块（`mail` = `backend/mail/`，`agent` = `backend/agent/`，`main` = Wave 2 集成）。
@@ -56,6 +56,7 @@
 | 45 | `POST /api/drafts/{draft_id}/send` | — | 200 `Draft` | mail |
 | 46 | `POST /api/settings/llm/models` | `LLMModelsRequest`（可省略） | 200 `LLMModelList` | agent |
 | 47 | `POST /api/settings/llm/test` | `LLMTestRequest`（可省略） | 200 `LLMTestResult` | agent |
+| 48 | `POST /api/approvals/{approval_id}/artifacts/open` | — | 204 | agent |
 
 ## 1. 通用约定
 
@@ -123,6 +124,8 @@
 | `MCP_SERVER_UNAVAILABLE` | 502 | MCP Server 未启用或连接失败 |
 | `APPROVAL_NOT_FOUND` | 404 | 审批不存在 |
 | `APPROVAL_INVALID_STATE` | 409 | 非法状态转换 |
+| `ARTIFACT_NOT_FOUND` | 404 | 本地产物已丢失或不允许打开 |
+| `ARTIFACT_OPEN_FAILED` | 500 | 系统无法打开本地产物 |
 | `INTERNAL_ERROR` | 500 | 未预期错误 |
 
 任何接口都可能返回 `VALIDATION_ERROR`、`FORBIDDEN_ORIGIN`、`INTERNAL_ERROR`，下文不再重复列出。
@@ -192,7 +195,7 @@
 {
   "status": "ok",
   "version": "0.1.0",
-  "contract_version": "1.4.0",
+  "contract_version": "1.5.0",
   "workspace": "live",
   "llm_configured": false
 }
@@ -1111,6 +1114,12 @@ data: <单行 JSON，内含同名 type 字段>
 
 `server = mail_actions`（内置草稿/发信工具）的审批只会由内置 Agent 生成，其参数在生成时已校验；其他来源的同类记录批准后一律 `failed`。
 
+
+### `POST /api/approvals/{approval_id}/artifacts/open`
+
+无请求体。读取当前工作区的已执行审批结果，由 Windows 资源管理器打开 `file_archiver.archive_attachments` 返回的归档目录，或由默认应用打开 `calendar_ics.create_event` 返回的 `.ics` 文件。服务端只接受对应工作区 `archive` 或 `calendar` 的直接子项，拒绝重解析点和备用数据流。成功返回 204，不改变审批记录。
+
+可能返回 `APPROVAL_NOT_FOUND`、`APPROVAL_INVALID_STATE`、`ARTIFACT_NOT_FOUND`、`ARTIFACT_OPEN_FAILED`。
 
 ## 11. 回复草稿与发信
 
