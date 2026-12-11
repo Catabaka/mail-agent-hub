@@ -21,7 +21,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 
 ## Windows 安装版（无需 Python / Node.js）
 
-双击 `release/MailAgentHub-1.0.0-Setup-x64.exe`，按提示安装，然后通过桌面或开始菜单里的 **MailAgent Hub** 打开。
+双击 `release/MailAgentHub-1.0.1-Setup-x64.exe`，按提示安装，然后通过桌面或开始菜单里的 **MailAgent Hub** 打开。
 
 - 适用于 Windows 10 / 11 x64，默认仅为当前用户安装，不需要管理员权限。
 - Python、前端页面、三个内置 MCP 服务和 20 封演示邮件都已内置。
@@ -33,7 +33,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 
 ### 重新制作安装包
 
-开发环境准备好后运行 `build_installer.bat`（或 `powershell -File packaging/build.ps1 -Version 1.0.0`）。脚本构建前端、用 PyInstaller 打包，并下载经发布者签名校验的 Inno Setup 6.7.4 和微软 WebView2 引导安装器。首次构建需要联网，Inno Setup 安装在 `build/tools/InnoSetup`。安装包与 SHA-256 校验文件输出至 `release/`。
+开发环境准备好后运行 `build_installer.bat`（或 `powershell -File packaging/build.ps1 -Version 1.0.1`）。脚本构建前端、用 PyInstaller 打包，并下载经发布者签名校验的 Inno Setup 6.7.4 和微软 WebView2 引导安装器。首次构建需要联网，Inno Setup 安装在 `build/tools/InnoSetup`。安装包与 SHA-256 校验文件输出至 `release/`。
 
 打包后可执行隔离冒烟测试（使用临时数据目录，不读取真实邮箱或 API Key）：
 
@@ -93,6 +93,44 @@ cd frontend; npm run dev                             # 前端 http://127.0.0.1:5
 「获取模型」只是向 `{Base URL}/models` 查询，「检测工具调用」只是向 `{Base URL}/chat/completions` 发一次最小的测试请求，两者都不会保存任何设置；Key 留空时沿用已保存的 Key，但只在 Base URL 没改的情况下，换了地址必须重新填这个服务商的 Key。检测结果只存在内存里，重启后需要重新检测。
 
 大模型也可用环境变量提供（优先于界面里保存的值）：`MAILAGENT_LLM_BASE_URL`、`MAILAGENT_LLM_API_KEY`、`MAILAGENT_LLM_MODEL`、可选 `MAILAGENT_LLM_TIMEOUT`。
+
+## 真实邮箱 IMAP 授权码获取指南
+
+「添加邮箱账号」和「新手引导第 2 步」的授权码输入框下方都有默认展开的 **「如何获取授权码？」** 面板，切换邮箱类型会显示对应教程。请勿填写邮箱登录密码；提交时会自动去除授权码首尾空格、换行等空白，全为空白时不会发起连接。
+
+### QQ 邮箱
+
+1. 用电脑浏览器登录 [QQ 邮箱网页版](https://mail.qq.com)。
+2. 点击「设置 → 账号」（新版界面可能叫「账号与安全」）。
+3. 下滑找到「POP3/IMAP/SMTP/...服务」，开启「IMAP/SMTP 服务」，按提示完成短信验证。
+4. 复制生成的 **16 位授权码**（仅显示一次，请妥善保存），回到 MailAgent Hub 选择「QQ 邮箱」，填写完整邮箱地址并粘贴授权码。
+
+本应用自动使用 `imap.qq.com`、SSL 端口 `993`。保持「使用 SSL/TLS 加密连接」「添加前先试登录」勾选，点击「验证并添加」。授权码是第三方客户端专用凭据，不是 QQ 登录密码，参见 [腾讯官方说明](https://hiflow.tencent.com/docs/applications/qq-mail/)。
+
+### 163 邮箱
+
+1. 登录 [163 邮箱网页版](https://mail.163.com)。
+2. 点击「设置 → POP3/SMTP/IMAP」。
+3. 开启「IMAP/SMTP 服务」，在「授权密码管理」里点击「新增授权密码」，按页面提示完成身份验证。
+4. 复制生成的 **16 位授权密码**（以网页实际生成的内容为准），回到应用选择「163 邮箱」，填写完整邮箱地址并粘贴授权密码。
+
+本应用自动使用 `imap.163.com`、SSL 端口 `993`。授权码丢失或失效时，可在同一入口重新生成；不同版本的设置名称可能略有差异，参见 [网易官方授权码帮助](https://help.mail.126.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac286624f309a1a7089)。
+
+### 学校邮箱 / 自定义 IMAP
+
+登录学校或服务商的网页版邮箱，在「设置 → 客户端设置 / 安全设置」查找并开启 IMAP，记录 **IMAP 服务器地址、端口、SSL 要求和登录用户名**。在应用里选「学校邮箱」或「其他 IMAP」，按这些参数填写；常见 SSL 端口是 `993`，但应以学校说明为准。IMAP 地址是类似 `imap.school.edu.cn` 的主机名，不是带 `https://` 的网页地址。
+
+若学校启用了安全登录，应生成「客户端专用密码 / 授权码」，不能用统一身份认证密码代替。找不到入口时，联系学校信息中心 / 邮箱管理员确认是否开放 IMAP，以及是否需要校园网或 VPN。仅支持 OAuth、未开放授权码登录的邮箱暂不能通过当前表单接入。
+
+| 遇到的问题 | 优先检查 |
+|---|---|
+| 提示认证失败、密码错误 | 是否误填登录密码；邮箱地址是否完整；授权码是否来自该账号、是否已撤销。必要时重新生成，勿自行删改授权码中间字符 |
+| 提示服务未开启或无权限 | 网页端是否开启 **IMAP**（仅开启 POP3 不够）；高校是否需要管理员开放客户端访问 |
+| 连接超时、找不到服务器 | 主机名不要带协议或网页路径；核对端口和 SSL；高校邮箱可能仅允许校园网 / VPN |
+| 网页能登录，但应用不能登录 | 网页单点登录与 IMAP 凭据可能不同；核对客户端专用密码、登录用户名以及服务商安全验证提示 |
+| 证书或 SSL 错误 | 核对官方 IMAP 主机名、端口与电脑时间；联系管理员确认服务配置，不要通过关闭 SSL 绕过错误 |
+
+添加前先退出演示工作区；新手引导接入真实邮箱时会自动切换。不要把授权码发给他人或粘贴到 Agent 对话里。
 
 ## 比赛路演演示指南
 

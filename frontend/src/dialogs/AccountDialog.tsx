@@ -3,13 +3,7 @@ import type { AccountCreate, AccountProvider } from "../api/types";
 import { useData } from "../store/data";
 import { useBusy, useUi } from "../store/ui";
 import { Button, Checkbox, Field, Modal, Notice, Segmented } from "../components/ui";
-
-const HINTS: Record<AccountProvider, string> = {
-  qq: "QQ 邮箱：在「设置 → 账号 → POP3/IMAP/SMTP」开启 IMAP 服务，使用生成的授权码，不是登录密码。",
-  "163": "163 邮箱：在「设置 → POP3/SMTP/IMAP」开启 IMAP，使用客户端授权码，不是登录密码。",
-  school: "学校邮箱：填写学校提供的 IMAP 服务器地址（常见端口 993）。",
-  custom: "其他邮箱：填写 IMAP 服务器地址与端口，凭据按服务商要求（授权码或应用专用密码）。",
-};
+import { AuthCodeGuide } from "../components/AuthCodeGuide";
 
 const INITIAL = { email: "", displayName: "", secret: "", host: "", port: "993", username: "", useSsl: true, verify: true };
 
@@ -18,7 +12,8 @@ export function accountRequest(provider: AccountProvider, form: typeof INITIAL) 
   const needsHost = provider === "school" || provider === "custom";
   const host = form.host.trim();
   if (!/^[^@\s]+@[^@\s]+$/.test(form.email.trim())) return "请输入有效的邮箱地址";
-  if (!form.secret) return "请输入授权码";
+  const secret = form.secret.trim();
+  if (!secret) return "请输入授权码";
   if (needsHost && !host) return "请填写 IMAP 服务器地址";
   const port = form.port.trim() ? Number(form.port) : null;
   if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return "端口号不合法";
@@ -26,7 +21,7 @@ export function accountRequest(provider: AccountProvider, form: typeof INITIAL) 
     email: form.email.trim(),
     display_name: form.displayName.trim() || null,
     provider,
-    auth_secret: form.secret,
+    auth_secret: secret,
     imap_host: needsHost || host ? host : null,
     imap_port: needsHost || host ? port : null,
     use_ssl: form.useSsl,
@@ -36,7 +31,7 @@ export function accountRequest(provider: AccountProvider, form: typeof INITIAL) 
 }
 
 /** 添加邮箱账号：授权码只用于登录，加密保存在本机；同步是只读的，不会改动服务器上的邮件。 */
-export function AccountForm({ onSubmit, busy, onboarding = false }: { onSubmit: (body: AccountCreate) => Promise<boolean>; busy: boolean; onboarding?: boolean }) {
+export function AccountForm({ onSubmit, busy }: { onSubmit: (body: AccountCreate) => Promise<boolean>; busy: boolean }) {
   const [provider, setProvider] = useState<AccountProvider>("qq");
   const [form, setForm] = useState(INITIAL);
   const [error, setError] = useState<string | null>(null);
@@ -64,8 +59,6 @@ export function AccountForm({ onSubmit, busy, onboarding = false }: { onSubmit: 
             { value: "custom", label: "其他 IMAP" },
           ]}
         />
-        <Notice>{HINTS[provider]}</Notice>
-        {onboarding && <><Notice tone="warn">请填写网页端生成的 IMAP 授权码，而非邮箱登录密码。</Notice><details className="rounded border border-line p-2 text-xs text-ink-2"><summary className="cursor-pointer">如何获取 QQ / 163 授权码</summary><p className="mt-2">{HINTS.qq}</p><p className="mt-1">{HINTS["163"]}</p></details></>}
         <div className="grid grid-cols-2 gap-3">
           <Field label="邮箱地址">
             <input className="field" type="email" {...text("email")} placeholder="name@qq.com" autoFocus autoComplete="off" />
@@ -77,6 +70,7 @@ export function AccountForm({ onSubmit, busy, onboarding = false }: { onSubmit: 
         <Field label="授权码" hint="加密保存在本机（Windows DPAPI），只用于登录你的邮箱。">
           <input className="field font-mono text-[12.5px]" type="password" {...text("secret")} autoComplete="new-password" spellCheck={false} />
         </Field>
+        <AuthCodeGuide key={provider} provider={provider} />
         {needsHost && (
           <>
             <div className="grid grid-cols-[1fr_96px] gap-3">

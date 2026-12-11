@@ -67,7 +67,7 @@ export default function OnboardingDialog() {
         {testStatus && <Notice tone={testStatus.ok ? "ok" : "danger"}>{testStatus.message}</Notice>}
         <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-3"><Button disabled={busy} onClick={skipLlm}>暂时跳过（使用本地规则兜底）</Button><Button variant="primary" busy={busy} icon={<ArrowRight className="size-3.5"/>} onClick={() => void saveAndContinue()}>保存并下一步</Button></div>
       </div> : <div className="space-y-4">
-        <div className="rounded-lg border border-line bg-surface p-4"><div className="mb-3 flex items-center gap-2 font-medium text-ink"><Mail className="size-4 text-accent"/>接入我的真实邮箱</div><p className="mb-3 text-xs text-ink-3">添加后会切换到真实工作区并自动开始首次同步。</p><AccountForm onboarding busy={busy} onSubmit={async (body) => {
+        <div className="rounded-lg border border-line bg-surface p-4"><div className="mb-3 flex items-center gap-2 font-medium text-ink"><Mail className="size-4 text-accent"/>接入我的真实邮箱</div><p className="mb-3 text-xs text-ink-3">添加后会切换到真实工作区并自动开始首次同步。</p><AccountForm busy={busy} onSubmit={async (body) => {
           useUi.getState().setBusy("onboarding", true);
           try {
             if (useData.getState().health?.workspace === "demo" && !await useData.getState().exitDemo()) return false;
