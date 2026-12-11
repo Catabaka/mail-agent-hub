@@ -6,7 +6,7 @@ import type { ColumnKey } from "./lib/layout";
 import { cx } from "./lib/format";
 import { useChat } from "./store/chat";
 import { useData } from "./store/data";
-import { hasCompletedOnboarding, resizeTo, shouldAutoOpenOnboarding, useColumns, useLayout } from "./store/layout";
+import { hasCompletedOnboarding, resizeTo, useColumns, useLayout } from "./store/layout";
 import { useUi } from "./store/ui";
 import { EmailDetail } from "./components/EmailDetail";
 import { EmailList } from "./components/EmailList";
@@ -26,18 +26,21 @@ const DIALOGS = {
 
 function useBootstrap() {
   const epoch = useData((s) => s.epoch);
+  const ready = useData((s) => s.online === true && s.health !== null);
+  const dialogOccupied = useUi((s) => Boolean(s.dialog || s.confirmRequest || s.busy.reset));
+  const onboardingChecked = useRef(false);
+
+  useEffect(() => {
+    if (!ready || dialogOccupied || onboardingChecked.current) return;
+    onboardingChecked.current = true;
+    if (!hasCompletedOnboarding()) useUi.getState().openDialog("onboarding");
+  }, [ready, dialogOccupied]);
+
   useEffect(() => {
     let active = true;
     void useData.getState().init().then(() => {
       if (!active) return;
       void useChat.getState().loadSessions();
-      const { online, health, epoch, accounts, accountsLoaded } = useData.getState();
-      const ui = useUi.getState();
-      if (!online || !health || epoch > 0 || ui.busy.reset || ui.dialog) return;
-      const realCount = accountsLoaded ? accounts.filter((account) => !account.is_demo).length : null;
-      if (shouldAutoOpenOnboarding(hasCompletedOnboarding(), health.llm_configured, health.workspace, realCount)) {
-        ui.openDialog("onboarding");
-      }
     });
     // 心跳与审批轮询（规则在后台同步时也会产生待审批动作）
     const timer = window.setInterval(() => {

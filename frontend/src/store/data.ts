@@ -26,7 +26,6 @@ interface DataState {
   health: Health | null;
   online: boolean | null;
   accounts: Account[];
-  accountsLoaded: boolean;
   stats: CategoryStats | null;
   llm: LLMSettings | null;
   /** 最近一次「检测工具调用」的结果，只保存在内存里；key = `${base_url}|${model}` */
@@ -130,7 +129,6 @@ export const useData = create<DataState>((set, get) => {
     health: null,
     online: null,
     accounts: [],
-    accountsLoaded: false,
     stats: null,
     llm: null,
     toolCheck: null,
@@ -168,7 +166,7 @@ export const useData = create<DataState>((set, get) => {
     refreshAccounts: () =>
       attempt("加载账号失败", async () => {
         const { items } = await api.listAccounts();
-        set({ accounts: items, accountsLoaded: true });
+        set({ accounts: items });
         for (const account of items) if (account.sync_state === "running" && !get().syncing[account.id]) void get().syncAccount(account.id);
       }),
 
