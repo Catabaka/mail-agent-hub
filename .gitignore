@@ -11,3 +11,6 @@ frontend/dist/
 *.db-wal
 *.db-shm
 /data/
+/build/
+/dist/
+/release/

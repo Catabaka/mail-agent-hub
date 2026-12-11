@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import sys
+from pathlib import Path
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, AsyncIterator, Optional
@@ -264,6 +265,8 @@ class _Connection:
         def replace(match: re.Match) -> str:
             name = match.group(1)
             if name == "PYTHON":
+                if getattr(sys, "frozen", False):
+                    return str(Path(sys.executable).with_name("MailAgentWorker.exe"))
                 return sys.executable
             if name == "APP_ROOT":
                 return str(APP_ROOT)
