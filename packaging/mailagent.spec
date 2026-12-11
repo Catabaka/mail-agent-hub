@@ -19,6 +19,9 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
-desktop = EXE(pyz, a.scripts, [], exclude_binaries=True, name="MailAgentHub", console=False, upx=False)
+desktop = EXE(
+    pyz, a.scripts, [], exclude_binaries=True, name="MailAgentHub",
+    console=False, upx=False, icon=str(root / "packaging/mailagent.ico"),
+)
 worker = EXE(pyz, a.scripts, [], exclude_binaries=True, name="MailAgentWorker", console=True, upx=False)
 coll = COLLECT(desktop, worker, a.binaries, a.datas, name="MailAgentHub", upx=False)

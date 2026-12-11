@@ -21,7 +21,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 
 ## Windows 安装版（无需 Python / Node.js）
 
-双击 `release/MailAgentHub-1.0.2-Setup-x64.exe`，按提示安装，然后通过桌面或开始菜单里的 **MailAgent Hub** 打开。首次启动会自动弹出「新手引导」，可跳过模型配置直接到第 2 步查看邮箱授权码教程。完成或关闭引导后，仍可通过左栏「新手引导」再次打开。
+双击 `release/MailAgentHub-1.0.3-Setup-x64.exe`，按提示安装，然后通过桌面或开始菜单里的 **MailAgent Hub** 打开。首次启动会自动弹出「新手引导」，可跳过模型配置直接到第 2 步查看邮箱授权码教程。完成或关闭引导后，仍可通过左栏「新手引导」再次打开。
 
 - 适用于 Windows 10 / 11 x64，默认仅为当前用户安装，不需要管理员权限。
 - Python、前端页面、三个内置 MCP 服务和 20 封演示邮件都已内置。
@@ -33,7 +33,7 @@ Windows 端 **多邮箱聚合 + AI 识别分类 + 内置 Agent + MCP 自动化�
 
 ### 重新制作安装包
 
-开发环境准备好后运行 `build_installer.bat`（或 `powershell -File packaging/build.ps1 -Version 1.0.2`）。脚本构建前端、用 PyInstaller 打包，并下载经发布者签名校验的 Inno Setup 6.7.4 和微软 WebView2 引导安装器。首次构建需要联网，Inno Setup 安装在 `build/tools/InnoSetup`。安装包与 SHA-256 校验文件输出至 `release/`。
+开发环境准备好后运行 `build_installer.bat`（或 `powershell -File packaging/build.ps1 -Version 1.0.3`）。脚本构建前端、用 PyInstaller 打包，并下载经发布者签名校验的 Inno Setup 6.7.4 和微软 WebView2 引导安装器。首次构建需要联网，Inno Setup 安装在 `build/tools/InnoSetup`。安装包与 SHA-256 校验文件输出至 `release/`。
 
 打包后可执行隔离冒烟测试（使用临时数据目录，不读取真实邮箱或 API Key）：
 

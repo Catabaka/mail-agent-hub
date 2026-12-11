@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.0.2"
+  #define AppVersion "1.0.3"
 #endif
 [Setup]
 AppId={{885C15DE-EE42-4981-A511-8283DB4682E5}
@@ -17,6 +17,7 @@ OutputBaseFilename=MailAgentHub-{#AppVersion}-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=mailagent.ico
 UninstallDisplayIcon={app}\MailAgentHub.exe
 CloseApplications=yes
 RestartApplications=no
